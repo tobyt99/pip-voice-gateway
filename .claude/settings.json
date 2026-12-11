@@ -1,0 +1,1 @@
+{"permissions":{"deny":["Bash(ssh nod sudo:*)","Bash(ssh -t nod sudo:*)","Bash(git push --force:*)","Bash(git push -f:*)","Bash(rm -rf:*)","Read(./.env)","Read(./.env.*)"]}}
