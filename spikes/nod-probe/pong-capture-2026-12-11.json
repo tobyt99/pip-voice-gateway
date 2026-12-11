@@ -1,0 +1,121 @@
+{
+ "sent_text": "Reply with just the word pong",
+ "client_message_id": "8279a670-1d10-4472-9753-b75a46b9c40b",
+ "post_status": 200,
+ "post_ms": 44.9,
+ "post_response_keys": [
+  "messageId",
+  "threadId",
+  "turnId"
+ ],
+ "turn_id": "235e0d3e-a12c-4a3e-a20f-79461e9abf0c",
+ "message_id_equals_client_id": true,
+ "thread_id_matches_state": true,
+ "status_polls": [
+  {
+   "ms": 492.3,
+   "status": "queued"
+  },
+  {
+   "ms": 1365.6,
+   "status": "running"
+  },
+  {
+   "ms": 11267.8,
+   "status": "succeeded"
+  }
+ ],
+ "turn_record": {
+  "id": "235e0d3e-a12c-4a3e-a20f-79461e9abf0c",
+  "status": "succeeded",
+  "source": "user",
+  "error": null,
+  "createdAt": "2026-12-11T18:05:37.700Z",
+  "finishedAt": "2026-12-11T18:05:48.541Z",
+  "handoffMessageId": null
+ },
+ "messages": [
+  {
+   "id": "8279a670-1d10-4472-9753-b75a46b9c40b",
+   "role": "user",
+   "text": "Reply with just the word pong",
+   "turnId": "235e0d3e-a12c-4a3e-a20f-79461e9abf0c",
+   "streamId": null,
+   "createdAt": "2026-12-11T18:05:37.700Z",
+   "replyToMessageId": null
+  },
+  {
+   "id": "c4ed055b-ee20-45ef-9237-a1d1380be9e9",
+   "role": "assistant",
+   "text": "pong",
+   "turnId": "235e0d3e-a12c-4a3e-a20f-79461e9abf0c",
+   "streamId": "6ddb30ea-5df0-4c76-83d3-06f9146d5f27",
+   "createdAt": "2026-12-11T18:05:48.470Z",
+   "replyToMessageId": null
+  }
+ ],
+ "sse": [
+  {
+   "ms": null,
+   "note": "sse status 200 text/event-stream"
+  },
+  {
+   "ms": null,
+   "type": "refresh"
+  },
+  {
+   "ms": 45.0,
+   "type": "refresh"
+  },
+  {
+   "ms": 303.2,
+   "type": "activity"
+  },
+  {
+   "ms": 1008.8,
+   "type": "refresh"
+  },
+  {
+   "ms": 1072.1,
+   "type": "refresh"
+  },
+  {
+   "ms": 1264.1,
+   "type": "activity"
+  },
+  {
+   "ms": 1577.5,
+   "type": "activity"
+  },
+  {
+   "ms": 3677.1,
+   "type": "activity"
+  },
+  {
+   "ms": 7408.6,
+   "type": "delta",
+   "turnId": "235e0d3e-a12c-4a3e-a20f-79461e9abf0c",
+   "streamId": "9e866010-d611-4e5a-bc97-af8ce50ac91e",
+   "text": "",
+   "done": true
+  },
+  {
+   "ms": 7710.0,
+   "type": "activity"
+  },
+  {
+   "ms": 10826.8,
+   "type": "refresh"
+  },
+  {
+   "ms": 10903.1,
+   "type": "refresh"
+  },
+  {
+   "ms": 11034.2,
+   "type": "activity"
+  }
+ ],
+ "captured_at_utc": "2026-12-11T18:05:36Z",
+ "note": "SSE read from the raw socket, so HTTP chunk-size framing lines were captured too; they are removed here. ms = monotonic milliseconds after the POST was sent. Captured on the Nod host against 127.0.0.1:4310 (deployed commit eb59bce)."
+}
