@@ -31,4 +31,4 @@ A live, hands-free voice call mode for Pip, Toby's assistant built on n8n's Nod.
 
 ## Current phase
 
-Phase 2 (conversation UX), started 12 Dec 2026 on branch `phase-2`. Steps 1 and 2 are done (interruption, smart turn, got-it tone, call page; `docs/phase-2/`). On 12 Dec Toby changed the architecture: a fast front model holds the conversation and hands off to Nod only when needed (ADR-005). Next is Phase 2b: measure candidate front models from the host, then build the front-model pipeline with the `ask_pip` tool. The voice picker and remote access follow. The gateway on the host runs the real Nod adapter.
+Phase 2 (conversation UX), started 12 Dec 2026 on branch `phase-2`. Done: interruption, smart turn, got-it tone, call page (`docs/phase-2/`), and the fast front model (ADR-005): Claude Haiku 5.5 via OpenRouter holds the conversation and hands off to Nod through `ask_pip`. Toby will supply a direct Anthropic key later; the front model sits behind `FrontModel` so the client can be swapped. Next: Toby tries the front model on real calls, then the voice picker and remote access. The gateway on the host runs the real Nod adapter with the front model on.
