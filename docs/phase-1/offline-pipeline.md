@@ -53,3 +53,16 @@ ssh nod 'docker run --rm -v pvg-data:/data pvg-gateway:dev python -m pip_gateway
 ```
 
 The database volume must be mounted read-write even for reading, because SQLite in WAL mode needs its shared-memory file.
+
+## Scripted WebRTC call over the home network (step 2)
+
+Measured 12 Dec 2026, 12:11 to 12:12 UTC. Gateway commit `2d34eb4`, running as `pvg-gateway` with host networking, bound to loopback. The laptop reached it through `ssh -L 7860:127.0.0.1:7860 nod`; media went directly over the home network (no STUN or TURN).
+
+`apps/gateway/scripts/call_probe.py` placed a WebRTC call from the laptop with aiortc, played two LibriSpeech fixtures as the microphone, and timed the reply audio it received. The mock assistant here streams, with a 0.3 s delay before the first word.
+
+| Clip | Server: speech end to first synthesised audio | Laptop: clip end to first reply audio received |
+|---|---|---|
+| ls-1272-128104-0000 | 1.96 s | 2.07 s |
+| ls-1272-128104-0001 | 1.89 s | 1.99 s |
+
+Two samples only. The connection held, both turns completed and the session closed cleanly when the call ended. Browser playback is not included.
