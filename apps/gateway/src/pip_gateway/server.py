@@ -73,6 +73,7 @@ class Gateway:
         self.webrtc = SmallWebRTCRequestHandler()
         self.pending: set[str] = set()
         self.active_session: str | None = None
+        self.turns: VoiceTurnProcessor | None = None
         self.ready = False
 
     async def start(self) -> None:
@@ -113,6 +114,7 @@ class Gateway:
         tts = make_tts(settings)
         turns = VoiceTurnProcessor(adapter=self.adapter, telemetry=self.telemetry, session_id=session_id,
                                    configuration_id=config_id)
+        self.turns = turns
         pipeline = Pipeline([transport.input(), make_vad(settings), make_stt(settings), turns, tts,
                              transport.output()])
         worker = PipelineWorker(
@@ -140,6 +142,7 @@ class Gateway:
             self.telemetry.emit(ev.SESSION_ENDED, session_id=session_id, outcome=outcome)
             if self.active_session == session_id:
                 self.active_session = None
+                self.turns = None
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -166,6 +169,7 @@ def create_app(settings: Settings) -> FastAPI:
             "telemetry_degraded": gateway.telemetry.degraded,
             "adapter": gateway.adapter.name,
             "call_active": gateway.active_session is not None,
+            "turn_active": gateway.turns is not None and gateway.turns.current_turn is not None,
         }
 
     @app.post("/start")

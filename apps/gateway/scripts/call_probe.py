@@ -1,13 +1,18 @@
 """Place a WebRTC call to the gateway from a script, as a browser would.
 
-Plays each WAV clip as the microphone (followed by silence), records what
-comes back, and reports the time from the end of each clip to the first
-reply audio received. Run from the laptop with the SSH port-forward open:
+Plays each WAV clip as the microphone, one at a time. After each clip it
+waits until the gateway reports the turn closed (health `turn_active`), then
+a short pause, then plays the next. Silence is sent in between. Records what
+comes back and reports, per clip, the time from the end of the clip to the
+first reply audio received. Run from the laptop with the SSH port-forward
+open:
 
     uv run python scripts/call_probe.py http://localhost:7860 OUT_DIR clip.wav [...]
 
 "Client-observed" here means received by this script over the network. It
-does not include browser playback.
+does not include browser playback. The first audio heard may be the
+gateway's holding line rather than Pip's reply; the server telemetry keeps
+the two apart.
 """
 
 import asyncio
@@ -28,25 +33,28 @@ RATE = 16_000
 FRAME_MS = 20
 SAMPLES = RATE * FRAME_MS // 1000
 REPLY_RMS = 300  # int16 RMS above which received audio counts as speech
-GAP_S = float(os.environ.get("PROBE_GAP_S", "8"))  # silence after each clip, so the reply can finish
+PAUSE_S = float(os.environ.get("PROBE_PAUSE_S", "2"))  # quiet after a turn closes, before the next clip
+TURN_WAIT_S = float(os.environ.get("PROBE_TURN_WAIT_S", "150"))  # give up waiting for a turn to close
+SILENCE = np.zeros(SAMPLES, dtype=np.int16)
 
 
 class ClipTrack(MediaStreamTrack):
+    """Sends silence, or a clip when `play()` is called, at real-time pace."""
+
     kind = "audio"
 
-    def __init__(self, clips: list[np.ndarray]) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        gap = np.zeros(int(RATE * GAP_S), dtype=np.int16)
-        parts, self.clip_end_samples, offset = [], [], 0
-        for clip in clips:
-            parts += [clip, gap]
-            offset += len(clip)
-            self.clip_end_samples.append(offset)
-            offset += len(gap)
-        self.pcm = np.concatenate(parts)
         self.sent = 0
         self.start: float | None = None
-        self.clip_end_times: list[float] = []
+        self._clip: np.ndarray | None = None
+        self._pos = 0
+        self._done: asyncio.Event | None = None
+        self.clip_end: float | None = None
+
+    def play(self, clip: np.ndarray) -> asyncio.Event:
+        self._clip, self._pos, self._done = clip, 0, asyncio.Event()
+        return self._done
 
     async def recv(self) -> AudioFrame:
         if self.start is None:
@@ -54,22 +62,22 @@ class ClipTrack(MediaStreamTrack):
         due = self.start + self.sent / RATE
         if (delay := due - time.monotonic()) > 0:
             await asyncio.sleep(delay)
-        chunk = self.pcm[self.sent:self.sent + SAMPLES]
-        if len(chunk) < SAMPLES:
-            chunk = np.zeros(SAMPLES, dtype=np.int16)
+        chunk = SILENCE
+        if self._clip is not None:
+            chunk = self._clip[self._pos:self._pos + SAMPLES]
+            self._pos += SAMPLES
+            if len(chunk) < SAMPLES:
+                chunk = np.concatenate([chunk, SILENCE[:SAMPLES - len(chunk)]])
+            if self._pos >= len(self._clip):
+                self._clip = None
+                self.clip_end = time.monotonic()
+                self._done.set()
         frame = AudioFrame.from_ndarray(chunk.reshape(1, -1), format="s16", layout="mono")
         frame.sample_rate = RATE
         frame.pts = self.sent
         frame.time_base = fractions.Fraction(1, RATE)
         self.sent += SAMPLES
-        while len(self.clip_end_times) < len(self.clip_end_samples) and \
-                self.sent >= self.clip_end_samples[len(self.clip_end_times)]:
-            self.clip_end_times.append(time.monotonic())
         return frame
-
-    @property
-    def finished(self) -> bool:
-        return self.sent >= len(self.pcm)
 
 
 def load(path: Path) -> np.ndarray:
@@ -85,9 +93,29 @@ def post(url: str, body: dict) -> dict:
         return json.loads(resp.read())
 
 
+def turn_active(base: str) -> bool:
+    with urllib.request.urlopen(f"{base}/api/v1/health", timeout=5) as resp:
+        return bool(json.loads(resp.read()).get("turn_active"))
+
+
+async def wait_for_turn(base: str) -> str:
+    """Wait for the gateway to open and then close the turn for the clip just played."""
+    started = time.monotonic()
+    seen = False
+    while time.monotonic() - started < TURN_WAIT_S:
+        active = await asyncio.to_thread(turn_active, base)
+        seen = seen or active
+        if seen and not active:
+            return "closed"
+        if not seen and time.monotonic() - started > 5:
+            return "no turn"  # VAD or STT never opened one
+        await asyncio.sleep(0.25)
+    return "still open"
+
+
 async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    track = ClipTrack([load(p) for p in clip_paths])
+    track = ClipTrack()
     pc = RTCPeerConnection()
     pc.addTrack(track)
     received = bytearray()
@@ -129,11 +157,21 @@ async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
     answer = post(f"{base}/sessions/{session['sessionId']}/api/offer",
                   {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type})
     await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type=answer["type"]))
+    print(f"session {session['sessionId']}", flush=True)
+    await asyncio.sleep(2)
 
-    while not track.finished:
-        await asyncio.sleep(0.2)
+    for path in clip_paths:
         if pc.connectionState in ("failed", "closed"):
+            print("connection lost", flush=True)
             break
+        await track.play(load(path)).wait()
+        end = track.clip_end
+        status = await wait_for_turn(base)
+        reply = next((s for s in speech_starts if s > end), None)
+        latency = f"{reply - end:.2f} s" if reply else "no reply heard"
+        print(f"{path.name}: turn {status}; clip end to first audio received: {latency}", flush=True)
+        await asyncio.sleep(PAUSE_S)
+
     done.set()
     state = pc.connectionState
     await pc.close()
@@ -143,13 +181,7 @@ async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
         w.setsampwidth(2)
         w.setframerate(received_rate)
         w.writeframes(bytes(received))
-
-    print(f"connection: {state}; session {session['sessionId']}; "
-          f"received {len(received) / 2 / received_rate:.1f} s of audio")
-    for path, end in zip(clip_paths, track.clip_end_times):
-        reply = next((s for s in speech_starts if s > end), None)
-        latency = f"{reply - end:.2f} s" if reply else "no reply heard"
-        print(f"{path.name}: clip end to first reply audio received: {latency}")
+    print(f"connection: {state}; received {len(received) / 2 / received_rate:.1f} s of audio")
 
 
 if __name__ == "__main__":
