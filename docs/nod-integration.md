@@ -35,7 +35,7 @@ Status: discovery complete for Phase 0. Written 11 Dec 2026.
 ## Approvals and questions (hard rule 3)
 
 - An approval is answered only by `POST /api/messages` with `approvalAnswer` + `replyToMessageId` (web), Telegram inline buttons, or a WhatsApp reply. **Free-text yes or no in any channel is interpreted by a model** (`approvals.ts:903-916, 930-999`). So a voice transcript "yes" sent as plain text while an approval is pending could be read as consent by Nod itself, even though the gateway never sends `approvalAnswer`.
-- Gateway requirement (proposed, ADR-001): before sending a voice turn, read `/api/state`. If any turn is `waiting` on an approval, or the newest assistant message carries a pending `approval`, do not forward the transcript. Speak a fixed line instead ("There's an approval waiting in Telegram or the Nod app"). The same check applies to pending questions with `answerChoices`, to be confirmed with Toby.
+- Gateway requirement (ADR-001, accepted 12 Dec 2026): before sending a voice turn, read `/api/state`. If any turn is `waiting` on an approval, or the newest assistant message carries a pending `approval`, do not forward the transcript. Speak a fixed line instead ("There's an approval waiting in Telegram or the Nod app"). Pending questions are not blocked. Toby chose to answer them by voice as plain text, which Nod treats as the reply (docs `threads-and-turns.md:94`).
 
 ## Speakable replies without changing Nod's code
 

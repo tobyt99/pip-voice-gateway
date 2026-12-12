@@ -39,15 +39,15 @@
 5. **Approvals by voice (amendment 5) need a gateway guard.** The gateway never sends `approvalAnswer`, but Nod's model reads a free-text "yes" as an answer when an approval is pending. The gateway must check `/api/state` and hold back utterances while an approval or question is open.
 6. **Licences.** piper-tts 1.9 is now GPL-3.0, and Kokoro's phonemiser pulls in GPL-3.0 espeak-ng. Both are fine for private use and matter only if the gateway is distributed.
 
-## Open questions for Toby
+## Decisions (Toby, 12 Dec 2026)
 
-1. **Thread.** Are you happy for voice turns to share the main conversation (visible in the web app, in Pip's Telegram and WhatsApp context and in memory)? The alternative needs a Nod change, which is outside this project's rules.
-2. **Speakable replies.** Use a per-turn instruction in `text` with the clean transcript in `displayText` (no Nod changes)? Or would you add a standing rule to Nod preferences yourself?
-3. **Coalescing delay.** Would you consider setting `NOD_BURST_COALESCE_MS` lower for this deployment? It saves up to 0.9 s per turn, but changing it reconfigures Nod, so it's your decision.
-4. **Remote access.** Tailscale (in a container on the host plus the iPhone app), Cloudflare TURN over the existing tunnel, or WebSocket audio?
-5. **Pending questions.** Should the gateway also hold back utterances while Pip has an open question with choices, or only while an approval is pending?
-6. **Voice.** Kokoro `bf_emma` (same voice as Nod's voice notes, slower) or Piper alba (faster)? This needs your listening test.
-7. **Retention.** Spec 24.4 question 7 is still open: telemetry retention and content logging.
+1. **Thread.** Voice shares the main conversation. (ADR-001)
+2. **Speakable replies.** The gateway adds a per-turn instruction in `text` and shows the clean transcript, with a voice marker, in `displayText`. No Nod preference rule. (ADR-001)
+3. **Coalescing delay.** `NOD_BURST_COALESCE_MS` stays as it is, to be revisited after Phase 1 measures real turns. (ADR-001)
+4. **Remote access.** Cloudflare Realtime TURN for media, with the page and signalling over the existing tunnel, behind Cloudflare Access (to confirm). Toby adds the tunnel hostname himself. (ADR-002)
+5. **Pending questions.** Only approvals block voice. Pip's questions can be answered by voice, as plain text. (ADR-001)
+6. **Voice.** Piper alba is the default, with Kokoro `bf_emma` configurable. Chosen without a listening test. (ADR-003)
+7. **Retention.** Timings and events only, with no words or audio, kept for 90 days and linked to Nod message ids. (ADR-004)
 
 ## Recommendation
 
@@ -56,4 +56,4 @@
 - Build the vertical slice on the LAN with a mock adapter first, then the real Nod adapter as ADR-001 describes (both reply paths, the approval guard, no Nod cancellation).
 - Make Nod-side latency the main thing Phase 1 measures: time to first delta, time to saved message, coalescing wait and tool steps, over at least 20 real turns.
 - Decide whether the latency is acceptable from those numbers, not from the 2 s target. Spec 15 already asks for the measured constraint to be reported rather than hidden.
-- Hold remote access until you answer question 4.
+- Add remote access through Cloudflare TURN once the LAN slice works. This needs Toby to add the tunnel hostname and create a TURN key.

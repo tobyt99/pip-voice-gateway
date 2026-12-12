@@ -1,6 +1,6 @@
 # ADR-003: Speech-to-text and text-to-speech models
 
-Status: Proposed (11 Dec 2026)
+Status: Accepted with change (12 Dec 2026, Toby chose Piper alba as the default voice). Proposed 11 Dec 2026.
 
 ## Context
 
@@ -36,11 +36,11 @@ All of these licences allow private use. They only matter if the gateway is dist
 ## Decision
 
 - **Speech-to-text: Whisper base, int8, beam 1, 4 threads**, preloaded at start-up. Small stays configurable for a word-error-rate comparison on a British English corpus in Phase 1. On this corpus small adds about 1 s per turn for no accuracy gain we could see (both read the LibriSpeech clips correctly, apart from one name error by base with beam 1).
-- **Text-to-speech: Option 4, with Kokoro `bf_emma` as the default**, which keeps one voice with Nod's voice notes (amendment 3). Piper alba stays as the low-latency alternative behind the same interface. The gateway's segmenter should send a short first segment (clause-level) to Kokoro to limit its time to first audio.
-- Revisit after Phase 1 measures full turns. Kokoro adds about 0.9 to 1.7 s before Pip starts speaking compared with Piper, a cost that Nod's own reply time (10.8 s for "pong", one sample) may dwarf, or may not.
+- **Text-to-speech: Option 4, with Piper `en_GB-alba-medium` as the default** (Toby's choice, 12 Dec 2026). This overrides the proposed Kokoro default and spec amendment 3's lean towards Kokoro. Call audio uses a different voice from Nod's Telegram voice notes. Kokoro `bf_emma` stays configurable behind the same interface.
+- Revisit after Phase 1 measures full turns. Piper saves about 0.9 to 1.7 s before Pip starts speaking compared with Kokoro.
 
 ## Consequences
 
 - Pipecat's `KokoroTTSService` uses kokoro-onnx with `create_stream()`, the same runtime we measured, and `WhisperSTTService` uses faster-whisper. No custom service is needed. `WhisperSTTService` defaults to `distil-whisper-medium.en`, so the model must be set explicitly.
-- Voice quality has not been judged. Toby's listening test of `bf_emma` and alba is an open question.
-- The GPL-3.0 components only matter if the gateway is published. The public write-up should name the licences.
+- Toby chose alba without a listening test. Phase 1 calls are the first real test of how it sounds.
+- The default engine, piper-tts 1.9.x, is GPL-3.0. That only matters if the gateway is published, in which case it would need GPL-compatible licensing or a different default. The public write-up should name the licences.

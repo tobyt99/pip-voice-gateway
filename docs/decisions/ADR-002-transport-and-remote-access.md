@@ -1,6 +1,6 @@
 # ADR-002: Audio transport and remote access
 
-Status: Proposed (11 Dec 2026)
+Status: Accepted (12 Dec 2026, Toby chose Option B). Proposed 11 Dec 2026.
 
 ## Context
 
@@ -20,14 +20,18 @@ Status: Proposed (11 Dec 2026)
 
 ## Decision
 
-Proposed, pending Toby's choice:
+**Option B: TURN plus the existing tunnel.** Toby chose this on 12 Dec 2026, preferring no app on the iPhone. The original proposal was Tailscale, subject to a spike.
 
-- **Phase 1 develops on the LAN with SmallWebRTC** (host networking, no ICE servers). HTTPS for the laptop browser comes from localhost or an SSH port-forward. iPhone testing on the LAN needs HTTPS, so use Option B's tunnel hostname for the page (see the open question).
-- **Remote access: prefer Option A (Tailscale), run as a Docker container**, so the rule 7 constraint holds, provided a Phase 1 spike confirms iPhone Safari WebRTC over the tailnet. Fall back to Option B if Tailscale on the iPhone is unwanted or the spike fails. Option C stays as a last resort and as a degraded mode.
+- **Phase 1 develops on the LAN with SmallWebRTC** (host networking, no ICE servers). HTTPS for the laptop browser comes from localhost or an SSH port-forward. For iPhone testing, the page loads over HTTPS through the gateway's tunnel hostname, and media can still flow directly over the LAN.
+- **Remote access:** the page and signalling go over the existing Cloudflare tunnel, and media is relayed by Cloudflare Realtime TURN. The gateway mints short-lived TURN credentials per session.
+- **Access control:** the page is reachable from the internet, so it sits behind Cloudflare Access (proposed, Toby to confirm) as well as the gateway's own authentication.
+- Option C stays as a degraded mode. Option A remains possible if the relay proves too slow.
 
 ## Consequences
 
-- Toby must decide whether to add Tailscale (a containerised `tailscale/tailscale` with `NET_ADMIN` and `/dev/net/tun` still needs his approval, and an account).
+- Toby must add the gateway's public hostname to the Cloudflare tunnel himself. That changes the tunnel's configuration, which is outside what Claude may touch.
+- Toby needs a Cloudflare Realtime TURN key. The gateway keeps the key secret on the host and never sends it to the browser, only short-lived credentials.
+- Media leaves the house through Cloudflare's relay when off the LAN. This costs one extra hop; Phase 1 measures what that does to latency.
 - The gateway container will run with `network_mode: host` for aiortc. It must then bind its HTTP server to loopback or the tailnet address only (spec 13).
 - The transport stays behind Pipecat's transport abstraction, so switching between A, B and C is configuration plus a client transport package, not a rewrite.
 - Not measured yet: real latency of any option. Phase 1 records transport type in the configuration snapshot.

@@ -1,6 +1,6 @@
 # ADR-004: Telemetry schema approach
 
-Status: Proposed (11 Dec 2026)
+Status: Accepted (12 Dec 2026, Toby). Proposed 11 Dec 2026.
 
 ## Context
 
@@ -31,7 +31,10 @@ Option 2:
   - Host CPU, memory and load come from `/proc`.
   - Container CPU and memory come from cgroup files, mounted read-only. **No Docker socket** (hard rule 5).
   - Phase 1 must check which cgroup paths are readable without privileges.
-- **Privacy:** no transcript or reply text by default (spec 12).
+- **Privacy and retention** (Toby's decision on spec question 7, 12 Dec 2026):
+  - Timings and events only. No transcript or reply text and no audio are stored, and there is no content-logging switch in v1.
+  - Each turn row stores Nod's `messageId` and `turnId`, so the words can be looked up in Nod when debugging.
+  - Rows older than 90 days are deleted automatically. Deletion by date or session and a full reset are available (spec 12).
 
 ## Consequences
 

@@ -1,6 +1,6 @@
 # ADR-001: Nod interface for voice turns
 
-Status: Proposed (11 Dec 2026)
+Status: Accepted (12 Dec 2026, Toby). Proposed 11 Dec 2026.
 
 ## Context
 
@@ -24,15 +24,18 @@ Option 1:
 
 - **Send:** `POST /api/messages` with `{text, displayText, clientMessageId, threadId}`, where `threadId` is the current active thread read from `/api/state`. Never send `approvalAnswer`, `questionAnswer` or `cardChoice`.
 - **Receive:** hold one SSE connection to `/api/events`. Feed `delta` events for our `turnId` to the sentence segmenter when they come. After each `refresh`, read `/api/state`. Take the turn's final assistant messages once its status leaves `queued`/`running`, and speak any text not already spoken from deltas.
-- **Approval guard:** before sending, read `/api/state`. If an approval or question is pending, do not forward the utterance; speak a fixed redirect to Telegram or the web app instead.
+- **Approval guard:** before sending, read `/api/state`. If an approval is pending in any session, do not forward the utterance; speak a fixed redirect to Telegram or the web app instead. Pending questions, with or without `answerChoices`, are not blocked: the utterance goes as plain text and Nod treats it as the reply (docs `threads-and-turns.md:94`). Toby's decision, 12 Dec 2026.
 - **No Nod cancellation on barge-in.** Barge-in stops local playback and clears queued audio. Never call `/api/thread/stop` automatically. A manual "stop Pip" control, if ever added, must say it stops all of Pip's work.
 - **Idempotency:** one fresh `clientMessageId` (UUIDv4) per committed utterance. A transport retry reuses the same id and payload; the gateway never re-sends with a new id.
-- **Speakable replies:** per-turn instruction prefix in `text`, clean transcript in `displayText` (nod-integration.md, option 1).
+- **Speakable replies:** per-turn instruction prefix in `text`, clean transcript with a voice marker in `displayText` (nod-integration.md, option 1). No standing rule in Nod preferences. Phase 1 must confirm with one test turn that the web app shows `displayText` (currently an inference from source).
+- **Thread:** voice uses the main shared thread. Toby accepted this on 12 Dec 2026.
+- **Coalescing wait:** `NOD_BURST_COALESCE_MS` stays at its current value. Revisit after Phase 1 measures real turns.
 - **Adapter capabilities:** `streaming=True` (partial: first model message only), `cancellation=False`, `progress_events=True` (coarse `activity`).
 
 ## Consequences
 
-- Voice turns are part of the shared conversation. They appear in the web app, are visible to Telegram and WhatsApp context, and share memory. Spec amendment 7 is settled by Nod's design, unless Toby wants Nod changed.
+- Voice turns are part of the shared conversation. They appear in the web app, are visible to Telegram and WhatsApp context, and share memory. Spec amendment 7 is settled by Nod's design, and Toby accepted it.
 - First audio will often wait for the full reply. Expected latency is dominated by Nod (900 ms coalescing wait plus model and tool steps), not by speech processing. Phase 1 must measure this before any go or no-go on latency.
 - The adapter depends on undocumented internal web-client routes (`/api/state`, the SSE payloads). These are stable enough to use but not a published API, so contract tests must pin the observed shapes, and each Nod upgrade needs a re-check.
-- The approval guard needs `/api/state` parsing of `approval` and `answerChoices`, covered by an acceptance test (spec amendment 5).
+- The approval guard needs `/api/state` parsing of pending `approval` objects, covered by an acceptance test (spec amendment 5). A second test must show that a pending question does not trigger the guard.
+- A background task can raise an approval mid-call. Voice then stays blocked until Toby answers it in Telegram or the web app.
