@@ -13,6 +13,7 @@ Usage: python -m pip_gateway.server
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -35,6 +36,7 @@ from pipecat_ai_prebuilt.frontend import PipecatPrebuiltUI
 import pip_gateway
 from pip_gateway.adapters.base import AssistantAdapter
 from pip_gateway.adapters.mock import MockAdapter
+from pip_gateway.adapters.nod import NodAdapter
 from pip_gateway.config import Settings
 from pip_gateway.ids import new_id
 from pip_gateway.telemetry import events as ev
@@ -51,7 +53,13 @@ TRANSPORT = "smallwebrtc-lan"
 def make_adapter(settings: Settings) -> AssistantAdapter:
     if settings.adapter == "mock":
         return MockAdapter(first_token_delay_s=0.3, chunk_delay_s=0.05)
-    raise ValueError(f"adapter {settings.adapter!r} is not available yet")
+    if settings.adapter == "nod":
+        # The token comes only from the environment and is never logged (hard rule 5).
+        token = os.environ.get("NOD_AUTH_TOKEN")
+        if not token or not settings.nod_host_header:
+            raise RuntimeError("NOD_AUTH_TOKEN and PVG_NOD_HOST must be set for the Nod adapter")
+        return NodAdapter(base_url=settings.nod_url, token=token, host_header=settings.nod_host_header)
+    raise ValueError(f"unknown adapter {settings.adapter!r}")
 
 
 class Gateway:

@@ -33,6 +33,8 @@ class Settings:
     models_dir: str = "/models"
     retention_days: int = 90
     adapter: Literal["mock", "nod"] = "mock"
+    nod_url: str = "http://127.0.0.1:4310"
+    nod_host_header: str = ""  # must match the host in Nod's NOD_PUBLIC_URL (Nod access.ts:39-61)
     stt_model: str = "base"
     stt_compute_type: str = "int8"
     stt_threads: int = 4
@@ -52,6 +54,8 @@ class Settings:
             models_dir=_env("MODELS_DIR", cls.models_dir),
             retention_days=int(_env("RETENTION_DAYS", str(cls.retention_days))),
             adapter=_env("ADAPTER", cls.adapter),  # type: ignore[arg-type]
+            nod_url=_env("NOD_URL", cls.nod_url),
+            nod_host_header=_env("NOD_HOST", cls.nod_host_header),
             stt_model=_env("STT_MODEL", cls.stt_model),
             stt_compute_type=_env("STT_COMPUTE_TYPE", cls.stt_compute_type),
             stt_threads=int(_env("STT_THREADS", str(cls.stt_threads))),
