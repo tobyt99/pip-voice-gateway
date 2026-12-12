@@ -12,7 +12,7 @@ A live, hands-free voice call mode for Pip, Toby's assistant built on n8n's Nod.
 
 ## Hard rules
 
-1. Nod is the only intelligence layer. No extra LLM, memory, or tool execution in the gateway.
+1. Nod is the only source of truth for anything personal and the only thing that acts. A fast front model may hold the conversation (ADR-005), but its only tool is `ask_pip` (hand off to Nod), it keeps no memory beyond the call, and it never claims to have checked or done anything itself. No other LLM, memory or tool execution in the gateway.
 2. Never invent Nod behaviour or endpoints. Cite a source path, doc page or a live observation for every claim about Nod. Mark guesses as guesses.
 3. Never send an approval to Nod (no `approvalAnswer`, `cardChoice` or spoken "yes" treated as consent). Approvals stay in Telegram or the Nod web app.
 4. Never stop, restart, reconfigure, upgrade or write into the Nod or n8n deployments, their volumes or `.env` files. Read-only inspection only. If something there must change, stop and ask Toby.
@@ -31,4 +31,4 @@ A live, hands-free voice call mode for Pip, Toby's assistant built on n8n's Nod.
 
 ## Current phase
 
-Phase 1 (instrumented vertical slice) finished on 12 Dec 2026 and is waiting for Toby's go or no-go on Phase 2. Results and recommendation are in `docs/phase-1/report.md`. Phase 0 decisions are in `docs/discovery/phase-0-summary.md` and ADR-001 to ADR-004. The gateway on the host runs the mock adapter; switch to Nod only for runs Toby has approved.
+Phase 2 (conversation UX), started 12 Dec 2026 on branch `phase-2`. Steps 1 and 2 are done (interruption, smart turn, got-it tone, call page; `docs/phase-2/`). On 12 Dec Toby changed the architecture: a fast front model holds the conversation and hands off to Nod only when needed (ADR-005). Next is Phase 2b: measure candidate front models from the host, then build the front-model pipeline with the `ask_pip` tool. The voice picker and remote access follow. The gateway on the host runs the real Nod adapter.

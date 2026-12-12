@@ -14,6 +14,7 @@ A first look at the Nod source (commit 4178ac0) showed that Nod already does mor
 8. **Remote access.** The host uses a Cloudflare tunnel today, not Tailscale. WebRTC media needs a UDP path that a Cloudflare tunnel does not carry. Phase 0 must decide: Tailscale, a TURN server, or WebSocket audio transport.
 9. **n8n stays out of the live audio path.** The adapter interface is the agent-agnostic seam.
 10. **Telemetry v1 is smaller.** Keep correlated events, SQLite, configuration snapshots, a live developer panel and CSV export. The historical dashboards, confidence intervals and comparison UI move to an optional Phase 3, after a go/no-go on Phase 1's measured latency.
+11. **A fast front model holds the conversation (12 Dec 2026, ADR-005).** This replaces the guiding principle that Pipecat adds no LLM. A fast cloud model, speaking as Pip, handles the flow of the call and hands anything personal or actionable to Nod through one tool. Nod remains the only source of truth for personal data and the only thing that acts. Approvals stay out of voice.
 
 ---
 
