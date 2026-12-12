@@ -267,3 +267,14 @@ async def test_a_background_approval_is_announced_not_read_out():
     card = background_answer("b1", "Reply to Sam?", MSG, approval={"id": "p", "state": "pending"})
     got = await first_follow_up(adapter_for(FakeNod([state([card])]), follow_up_poll_s=0.01), {MSG})
     assert got.text == APPROVAL_REQUESTED_NOTICE
+
+
+async def test_recent_chat_leaves_out_voice_calls():
+    typed = {"id": "u1", "role": "user", "text": "Book the dentist", "turnId": "t1", "createdAt": T0}
+    typed_reply = assistant("a1", "Booked for Tuesday.", turn="t1")
+    voice = {"id": "u2", "role": "user", "text": f"{VOICE_INSTRUCTION}\nCapital of Portugal?",
+             "displayText": f"{DISPLAY_MARKER}Capital of Portugal?", "turnId": "t2", "createdAt": T0}
+    voice_reply = assistant("a2", "Lisbon.", turn="t2")
+    late = assistant("a3", "Checked.", turn="t3", replyTo={"id": "u2"})
+    adapter = adapter_for(FakeNod([state([typed, typed_reply, voice, voice_reply, late])]))
+    assert await adapter.recent_messages(6) == [("user", "Book the dentist"), ("assistant", "Booked for Tuesday.")]

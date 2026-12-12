@@ -232,6 +232,8 @@ class VoiceTurnProcessor(FrameProcessor):
             await self.push_frame(InterruptionFrame())
             self._emit(responding, ev.INTERRUPTION_COMPLETED)
             self._close(responding, "interrupted")
+            if (on_interrupted := getattr(self._adapter, "on_interrupted", None)) is not None:
+                on_interrupted()
             await self._send_ui({"type": "interrupted", "turn": responding.turn_id})
 
     def _audible(self, turn: Turn) -> bool:
@@ -242,7 +244,7 @@ class VoiceTurnProcessor(FrameProcessor):
 
     def _on_turn_decision(self, frame: TurnDecisionFrame) -> None:
         self._emit(self._listening, ev.TURN_DECISION, method=frame.method, inference_us=frame.inference_us,
-                   silence_us=frame.silence_us, incomplete_verdicts=frame.incomplete_verdicts)
+                   silence_us=frame.silence_us, incomplete_verdicts=frame.incomplete_verdicts, blips=frame.blips)
 
     async def _on_speech_stopped(self, frame: VADUserStoppedSpeakingFrame) -> None:
         turn = self._listening

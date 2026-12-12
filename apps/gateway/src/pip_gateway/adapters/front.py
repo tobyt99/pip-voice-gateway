@@ -74,6 +74,7 @@ class FrontAdapter:
     _tasks: set[asyncio.Task] = field(default_factory=set)
     _nod_ids: set[str] = field(default_factory=set)  # Nod message ids sent on this call
     _front_only_turns: int = 0
+    _interrupted: bool = False
     _handoffs: int = 0
 
     # AssistantAdapter
@@ -107,7 +108,11 @@ class FrontAdapter:
     async def respond(self, session_id: str, message: UserMessage) -> AsyncIterator[ReplyEvent]:
         yield Submitted(assistant_turn_id=None, assistant_message_id=None)
         async with self._lock:
-            self._messages.append({"role": "user", "content": message.text})
+            text = message.text
+            if self._interrupted:
+                self._interrupted = False
+                text = f"(Toby cut in while you were speaking, so he may not have heard the end of your last reply.)\n{text}"
+            self._messages.append({"role": "user", "content": text})
             try:
                 handed_off = False
                 async for event in self._generate():
@@ -126,6 +131,10 @@ class FrontAdapter:
         if not handed_off:
             self._front_only_turns += 1
         yield Completed(streamed=True, delta_count=0, tool_steps=int(handed_off), char_count=0)
+
+    def on_interrupted(self) -> None:
+        """The turn processor cut Pip off; tell the model on the next turn."""
+        self._interrupted = True
 
     async def follow_ups(self, message_ids: AbstractSet[str]) -> AsyncIterator[FollowUp]:
         while True:

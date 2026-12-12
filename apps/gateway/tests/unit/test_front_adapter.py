@@ -156,3 +156,12 @@ async def test_the_call_summary_covers_only_front_model_turns(telemetry):
     adapter2, session2 = await make(front2, MockAdapter(), telemetry)
     await turn(adapter2, session2, "How does a heat pump work?")
     assert await adapter2.call_summary() == "Toby asked how heat pumps work."
+
+
+async def test_after_an_interruption_the_model_is_told_toby_cut_in(telemetry):
+    front = ScriptedFront(say("A long answer."), say("Sure."))
+    adapter, session = await make(front, MockAdapter(), telemetry)
+    await turn(adapter, session, "Tell me about heat pumps.")
+    adapter.on_interrupted()
+    await turn(adapter, session, "Hang on.")
+    assert "cut in" in front.seen[1][-1]["content"] and front.seen[1][-1]["content"].endswith("Hang on.")

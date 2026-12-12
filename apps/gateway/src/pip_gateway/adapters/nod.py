@@ -153,10 +153,17 @@ class NodAdapter:
         long messages are cut, so only what Toby and Pip actually said is used.
         """
         state = await self._get_state()
+        messages = state.get("messages", [])
+        # Leave out voice calls (messages the gateway sent, and Pip's replies to them):
+        # the front model gets the typed conversation, not old calls or test runs.
+        voice_ids = {m["id"] for m in messages if (m.get("displayText") or "").startswith(DISPLAY_MARKER)}
+        voice_turns = {m.get("turnId") for m in messages if m["id"] in voice_ids}
         out: list[tuple[str, str]] = []
-        for m in state.get("messages", []):
+        for m in messages:
             role = m.get("role")
-            if role not in ("user", "assistant"):
+            if role not in ("user", "assistant") or m["id"] in voice_ids or m.get("turnId") in voice_turns:
+                continue
+            if (m.get("replyTo") or {}).get("id") in voice_ids:
                 continue
             text = (m.get("text") or "").removeprefix(VOICE_INSTRUCTION).strip()
             if text:

@@ -65,3 +65,48 @@ async def test_silence_ends_the_turn_when_the_model_keeps_waiting():
     down, _ = await run_test(gate, frames_to_send=frames)
     assert kinds(down) == ["VADUserStartedSpeakingFrame", "TurnDecisionFrame", "VADUserStoppedSpeakingFrame"]
     assert next(f for f in down if isinstance(f, TurnDecisionFrame)).method == "silence"
+
+
+def decision(frames):
+    return next(f for f in frames if isinstance(f, TurnDecisionFrame))
+
+
+async def test_an_unfinished_verdict_ends_the_turn_if_the_user_does_not_carry_on():
+    gate = SmartTurnGate(ScriptedAnalyzer([EndOfTurnState.INCOMPLETE]), pause_limit_s=0.2)
+    frames = [VADUserStartedSpeakingFrame(), *audio(3), VADUserStoppedSpeakingFrame(stop_secs=0.2), SleepFrame(0.4)]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    assert kinds(down) == ["VADUserStartedSpeakingFrame", "TurnDecisionFrame", "VADUserStoppedSpeakingFrame"]
+    assert decision(down).method == "pause_limit"
+
+
+async def test_brief_blips_do_not_keep_the_turn_open():
+    # The AirPods case: after an unfinished verdict, short false detections keep arriving.
+    verdicts = [EndOfTurnState.INCOMPLETE] * 2
+    gate = SmartTurnGate(ScriptedAnalyzer(verdicts), pause_limit_s=0.3, resume_confirm_s=0.2, max_unfinished=5)
+    frames = [VADUserStartedSpeakingFrame(), *audio(3), VADUserStoppedSpeakingFrame(stop_secs=0.2),
+              SleepFrame(0.05), VADUserStartedSpeakingFrame(), SleepFrame(0.05),
+              VADUserStoppedSpeakingFrame(stop_secs=0.2), SleepFrame(0.5)]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    d = decision(down)
+    assert d.method == "pause_limit" and d.blips == 1
+
+
+async def test_real_speech_after_a_pause_keeps_the_turn_open():
+    gate = SmartTurnGate(ScriptedAnalyzer([EndOfTurnState.INCOMPLETE, EndOfTurnState.COMPLETE]),
+                         pause_limit_s=0.3, resume_confirm_s=0.1)
+    frames = [VADUserStartedSpeakingFrame(), *audio(3), VADUserStoppedSpeakingFrame(stop_secs=0.2),
+              SleepFrame(0.05), VADUserStartedSpeakingFrame(), SleepFrame(0.5),
+              VADUserStoppedSpeakingFrame(stop_secs=0.2), SleepFrame(0.05)]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    d = decision(down)
+    assert d.method == "model" and d.incomplete_verdicts == 1 and d.blips == 0
+
+
+async def test_too_many_unfinished_verdicts_end_the_turn():
+    gate = SmartTurnGate(ScriptedAnalyzer([EndOfTurnState.INCOMPLETE] * 2), pause_limit_s=5, resume_confirm_s=0.05,
+                         max_unfinished=2)
+    frames = [VADUserStartedSpeakingFrame(), VADUserStoppedSpeakingFrame(stop_secs=0.2),
+              VADUserStartedSpeakingFrame(), SleepFrame(0.1), VADUserStoppedSpeakingFrame(stop_secs=0.2),
+              SleepFrame(0.05)]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    assert decision(down).method == "verdict_limit"
