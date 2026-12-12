@@ -1,0 +1,98 @@
+"""Gateway settings, read from `PVG_*` environment variables.
+
+Secrets (the Nod token) are read separately by the Nod adapter and never
+appear in the configuration snapshot.
+"""
+
+import os
+import platform
+from dataclasses import asdict, dataclass, field
+from importlib.metadata import PackageNotFoundError, version
+from typing import Literal
+
+import pip_gateway
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(f"PVG_{name}", default)
+
+
+@dataclass(frozen=True)
+class VadSettings:
+    confidence: float = 0.7
+    start_secs: float = 0.2
+    stop_secs: float = 0.8
+    min_volume: float = 0.6
+
+
+@dataclass(frozen=True)
+class Settings:
+    host: str = "127.0.0.1"
+    port: int = 7860
+    db_path: str = "/data/telemetry.sqlite"
+    models_dir: str = "/models"
+    retention_days: int = 90
+    adapter: Literal["mock", "nod"] = "mock"
+    stt_model: str = "base"
+    stt_compute_type: str = "int8"
+    stt_threads: int = 4
+    stt_beam_size: int = 1
+    tts_engine: Literal["piper", "kokoro"] = "piper"
+    piper_voice: str = "en_GB-alba-medium"
+    kokoro_voice: str = "bf_emma"
+    vad: VadSettings = field(default_factory=VadSettings)
+    git_commit: str = "unknown"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            host=_env("HOST", cls.host),
+            port=int(_env("PORT", str(cls.port))),
+            db_path=_env("DB_PATH", cls.db_path),
+            models_dir=_env("MODELS_DIR", cls.models_dir),
+            retention_days=int(_env("RETENTION_DAYS", str(cls.retention_days))),
+            adapter=_env("ADAPTER", cls.adapter),  # type: ignore[arg-type]
+            stt_model=_env("STT_MODEL", cls.stt_model),
+            stt_compute_type=_env("STT_COMPUTE_TYPE", cls.stt_compute_type),
+            stt_threads=int(_env("STT_THREADS", str(cls.stt_threads))),
+            stt_beam_size=int(_env("STT_BEAM_SIZE", str(cls.stt_beam_size))),
+            tts_engine=_env("TTS_ENGINE", cls.tts_engine),  # type: ignore[arg-type]
+            piper_voice=_env("PIPER_VOICE", cls.piper_voice),
+            kokoro_voice=_env("KOKORO_VOICE", cls.kokoro_voice),
+            vad=VadSettings(
+                confidence=float(_env("VAD_CONFIDENCE", str(VadSettings.confidence))),
+                start_secs=float(_env("VAD_START_SECS", str(VadSettings.start_secs))),
+                stop_secs=float(_env("VAD_STOP_SECS", str(VadSettings.stop_secs))),
+                min_volume=float(_env("VAD_MIN_VOLUME", str(VadSettings.min_volume))),
+            ),
+            git_commit=_env("GIT_COMMIT", "unknown"),
+        )
+
+    def snapshot(self, *, transport: str, adapter_name: str, adapter_version: str, nod_streaming: bool) -> dict:
+        """Configuration snapshot (spec 8.5). Hashed into `configuration_id`."""
+        return {
+            "gateway_version": pip_gateway.__version__,
+            "git_commit": self.git_commit,
+            "pipecat_version": _package_version("pipecat-ai"),
+            "transport": transport,
+            "vad_provider": "silero",
+            "vad_parameters": asdict(self.vad),
+            "stt_provider": "faster-whisper",
+            "stt_model": self.stt_model,
+            "stt_quantisation": self.stt_compute_type,
+            "stt_thread_count": self.stt_threads,
+            "stt_beam_size": self.stt_beam_size,
+            "tts_provider": self.tts_engine,
+            "tts_voice": self.piper_voice if self.tts_engine == "piper" else self.kokoro_voice,
+            "nod_adapter": adapter_name,
+            "nod_adapter_version": adapter_version,
+            "nod_streaming_enabled": nod_streaming,
+            "host_architecture": platform.machine(),
+        }
+
+
+def _package_version(name: str) -> str:
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "unknown"

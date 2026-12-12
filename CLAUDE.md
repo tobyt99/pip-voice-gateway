@@ -31,4 +31,4 @@ A live, hands-free voice call mode for Pip, Toby's assistant built on n8n's Nod.
 
 ## Current phase
 
-Phase 0: discovery and baseline. No gateway code yet beyond throwaway spikes in `spikes/`.
+Phase 1: instrumented vertical slice (started 12 Dec 2026). One browser, one user, one turn: microphone, VAD, speech-to-text, mock or real Nod, text-to-speech, playback, with correlated events in SQLite. Phase 0 decisions are in `docs/discovery/phase-0-summary.md` and ADR-001 to ADR-004. Checkpoints: Toby tries the mock slice in a browser; Toby approves before the first real Nod message and before the latency run.

@@ -1,0 +1,33 @@
+[project]
+name = "pip-gateway"
+version = "0.1.0"
+description = "Live voice calls for Pip, in front of Nod"
+readme = "README.md"
+authors = [
+    { name = "Toby Treacher", email = "toby.treacher@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0",
+    "numpy>=2.5.5",
+    "pipecat-ai[piper,runner,webrtc,whisper]==1.18.0",
+    "python-ulid>=4.2.0",
+    "soxr>=1.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.4,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mlx-whisper>=0.4.3 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+asyncio_default_fixture_loop_scope = "function"

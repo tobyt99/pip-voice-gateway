@@ -1,0 +1,339 @@
+"""The one gateway-specific stage in the Pipecat pipeline.
+
+It sits between speech-to-text and text-to-speech. It owns the turn: it
+assigns ids, hands the transcript to the assistant adapter, turns the reply
+into sentences for TTS, and emits the timing events in spec 8.3.
+
+Phase 1 handles one turn at a time. Speech that arrives while a turn is in
+progress is ignored and recorded; barge-in comes in Phase 2.
+"""
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    CancelFrame,
+    EndFrame,
+    Frame,
+    MetricsFrame,
+    TranscriptionFrame,
+    TTSAudioRawFrame,
+    TTSSpeakFrame,
+    TTSStoppedFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
+from pipecat.metrics.metrics import ProcessingMetricsData
+from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+from pip_gateway.adapters.base import (
+    AssistantAdapter,
+    Blocked,
+    Completed,
+    Failed,
+    Progress,
+    Running,
+    Submitted,
+    TextDelta,
+    UserMessage,
+)
+from pip_gateway.ids import new_id, new_request_id
+from pip_gateway.segmenter import SentenceSegmenter
+from pip_gateway.speakable import to_speakable
+from pip_gateway.telemetry import events as ev
+from pip_gateway.telemetry.store import Telemetry
+
+# SegmentedSTTService adds 1.0 s of audio from before VAD fired and 0.5 s of
+# trailing silence to each segment (pipecat 1.18 speech_segment_buffer.py,
+# stt_service.py). Used to estimate the audio length Whisper processed.
+STT_PRE_ROLL_S = 1.0
+STT_TRAILING_SILENCE_S = 0.5
+
+UNREACHABLE_NOTICE = "Sorry, I couldn't reach Pip just now. Try again in a moment."
+
+
+class TurnState(Enum):
+    LISTENING = "listening"
+    TRANSCRIBING = "transcribing"
+    RESPONDING = "responding"
+
+
+@dataclass
+class Turn:
+    turn_id: str
+    vad_started_ns: int
+    state: TurnState = TurnState.LISTENING
+    request_id: str | None = None
+    vad_stopped_ns: int | None = None
+    reply_done: bool = False
+    spoke: bool = False
+    first_audio: bool = False
+    segments_pushed: int = 0
+    segments_synthesised: int = 0  # TTSStoppedFrame arrives once per spoken segment
+    outcome: str = "completed"
+    timers: list[asyncio.Task] = field(default_factory=list)
+
+
+class VoiceTurnProcessor(FrameProcessor):
+    def __init__(
+        self,
+        *,
+        adapter: AssistantAdapter,
+        telemetry: Telemetry,
+        session_id: str,
+        configuration_id: str,
+        user_id: str = "toby",
+        stt_timeout_s: float = 15.0,
+        close_timeout_s: float = 120.0,
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._adapter = adapter
+        self._telemetry = telemetry
+        self._session_id = session_id
+        self._configuration_id = configuration_id
+        self._user_id = user_id
+        self._stt_timeout_s = stt_timeout_s
+        self._close_timeout_s = close_timeout_s
+        self._assistant_session: str | None = None
+        self._turn: Turn | None = None
+        self._reply_task: asyncio.Task | None = None
+        self._output_active = False
+
+    @property
+    def current_turn(self) -> Turn | None:
+        return self._turn
+
+    def _emit(self, event_type: str, *, at_ns: int | None = None, **attrs) -> None:
+        turn = self._turn
+        self._telemetry.emit(
+            event_type,
+            session_id=self._session_id,
+            turn_id=turn.turn_id if turn else None,
+            request_id=turn.request_id if turn else None,
+            configuration_id=self._configuration_id,
+            at_ns=at_ns,
+            **attrs,
+        )
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._on_speech_started(frame)
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._on_speech_stopped(frame)
+        elif isinstance(frame, TranscriptionFrame):
+            self._on_transcription(frame)
+        elif isinstance(frame, MetricsFrame):
+            self._on_metrics(frame)
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            self._on_output_started()
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._on_output_stopped()
+        elif isinstance(frame, (EndFrame, CancelFrame)):
+            await self._shutdown()
+
+        await self.push_frame(frame, direction)
+
+    # Speech and transcription
+
+    def _on_speech_started(self, frame: VADUserStartedSpeakingFrame) -> None:
+        now = time.monotonic_ns()
+        if self._turn is not None:
+            self._telemetry.emit(ev.TURN_IGNORED, session_id=self._session_id, reason="turn_in_progress",
+                                 busy_state=self._turn.state.value, configuration_id=self._configuration_id)
+            return
+        # VAD fires `start_secs` after speech really began.
+        self._turn = Turn(turn_id=new_id(), vad_started_ns=now)
+        self._emit(ev.SPEECH_STARTED, at_ns=now - int(frame.start_secs * 1e9), vad_start_secs=frame.start_secs)
+
+    def _on_speech_stopped(self, frame: VADUserStoppedSpeakingFrame) -> None:
+        turn = self._turn
+        if turn is None or turn.state is not TurnState.LISTENING:
+            return
+        now = time.monotonic_ns()
+        turn.vad_stopped_ns = now
+        turn.state = TurnState.TRANSCRIBING
+        self._emit(ev.SPEECH_ENDED, at_ns=now, vad_stop_secs=frame.stop_secs)
+        self._emit(ev.TURN_CONFIRMED, at_ns=now, method="vad_stop")
+        self._emit(ev.STT_STARTED, at_ns=now)
+        turn.timers.append(self.create_task(self._stt_timeout(turn), name="stt-timeout"))
+
+    def _on_transcription(self, frame: TranscriptionFrame) -> None:
+        turn = self._turn
+        if turn is None or turn.state is not TurnState.TRANSCRIBING:
+            self._telemetry.emit(ev.TURN_IGNORED, session_id=self._session_id, reason="transcript_while_busy",
+                                 char_count=len(frame.text), configuration_id=self._configuration_id)
+            return
+        text = frame.text.strip()
+        audio_us = None
+        if turn.vad_stopped_ns is not None:
+            spoken_s = (turn.vad_stopped_ns - turn.vad_started_ns) / 1e9
+            audio_us = int((spoken_s + STT_PRE_ROLL_S + STT_TRAILING_SILENCE_S) * 1e6)
+        self._emit(ev.STT_COMPLETED, char_count=len(text), audio_us=audio_us,
+                   audio_us_method="estimate: VAD span plus Pipecat pre-roll and trailing silence")
+        if not text:
+            self._close(turn, "empty")
+            return
+        turn.state = TurnState.RESPONDING
+        turn.request_id = new_request_id()
+        self._reply_task = self.create_task(self._respond(turn, text), name="assistant-reply")
+
+    def _on_metrics(self, frame: MetricsFrame) -> None:
+        if self._turn is None:
+            return
+        for data in frame.data:
+            if isinstance(data, ProcessingMetricsData) and "Whisper" in data.processor:
+                self._emit(ev.STT_PROCESSING, processing_us=int(data.value * 1e6), processor=data.processor)
+
+    async def _stt_timeout(self, turn: Turn) -> None:
+        await asyncio.sleep(self._stt_timeout_s)
+        if self._turn is turn and turn.state is TurnState.TRANSCRIBING:
+            self._emit(ev.ERROR_OCCURRED, component="stt", error_type="no_transcript",
+                       detail=f"no transcript within {self._stt_timeout_s} s", retryable=True)
+            self._close(turn, "empty")
+
+    # Reply
+
+    async def _respond(self, turn: Turn, text: str) -> None:
+        segmenter = SentenceSegmenter()
+        first_token = False
+        try:
+            if self._assistant_session is None:
+                self._assistant_session = await self._adapter.create_session(self._user_id)
+            self._emit(ev.NOD_REQUEST_STARTED, adapter=self._adapter.name, char_count=len(text))
+            message = UserMessage(text=text, request_id=turn.request_id or new_request_id())
+            async for event in self._adapter.respond(self._assistant_session, message):
+                match event:
+                    case Submitted():
+                        self._emit(ev.NOD_REQUEST_SUBMITTED, nod_turn_id=event.assistant_turn_id,
+                                   nod_message_id=event.assistant_message_id)
+                    case Running():
+                        self._emit(ev.NOD_TURN_RUNNING)
+                    case Progress():
+                        self._emit(ev.NOD_PROGRESS, kind=event.kind)
+                    case TextDelta():
+                        if event.source == "stream" and not first_token:
+                            first_token = True
+                            self._emit(ev.NOD_FIRST_TOKEN)
+                        for sentence in segmenter.push(event.text):
+                            await self._speak(turn, sentence)
+                    case Completed():
+                        for sentence in segmenter.flush():
+                            await self._speak(turn, sentence)
+                        self._emit(ev.NOD_COMPLETED, streamed=event.streamed, delta_count=event.delta_count,
+                                   tool_steps=event.tool_steps, char_count=event.char_count)
+                    case Blocked():
+                        turn.outcome = "blocked"
+                        self._emit(ev.NOD_REQUEST_BLOCKED, reason=event.reason)
+                        await self._speak(turn, event.spoken_notice)
+                    case Failed():
+                        turn.outcome = "failed"
+                        self._emit(ev.ERROR_OCCURRED, component="nod", error_type=event.code,
+                                   detail=event.detail, retryable=event.retryable)
+                        await self._speak(turn, event.spoken_notice)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the turn must end cleanly whatever the adapter does
+            turn.outcome = "failed"
+            self._emit(ev.ERROR_OCCURRED, component="nod", error_type=type(exc).__name__,
+                       detail=str(exc)[:500], retryable=False)
+            await self._speak(turn, UNREACHABLE_NOTICE)
+        finally:
+            turn.reply_done = True
+            self._close_if_quiet(turn)
+
+    async def _speak(self, turn: Turn, text: str) -> None:
+        speakable = to_speakable(text)
+        if not speakable:
+            return
+        if not turn.spoke:
+            turn.spoke = True
+            self._emit(ev.TTS_STARTED)
+        turn.segments_pushed += 1
+        await self.push_frame(TTSSpeakFrame(speakable, append_to_context=False))
+
+    # Output and turn closing
+
+    def on_tts_audio(self) -> None:
+        """Called by `TtsAudioObserver` for each synthesised audio frame."""
+        turn = self._turn
+        if turn is not None and turn.spoke and not turn.first_audio:
+            turn.first_audio = True
+            self._emit(ev.TTS_FIRST_AUDIO)
+
+    def on_tts_stopped(self) -> None:
+        turn = self._turn
+        if turn is None or not turn.spoke:
+            return
+        turn.segments_synthesised += 1
+        if turn.reply_done and turn.segments_synthesised >= turn.segments_pushed:
+            self._emit(ev.TTS_COMPLETED, segments=turn.segments_pushed)
+
+    def _on_output_started(self) -> None:
+        self._output_active = True
+        if self._turn is not None and self._turn.spoke:
+            self._emit(ev.AUDIO_OUTPUT_STARTED)
+
+    def _on_output_stopped(self) -> None:
+        self._output_active = False
+        turn = self._turn
+        if turn is None or not turn.spoke:
+            return
+        self._emit(ev.AUDIO_OUTPUT_STOPPED)
+        self._close_if_quiet(turn)
+
+    def _close_if_quiet(self, turn: Turn) -> None:
+        if self._turn is not turn or not turn.reply_done:
+            return
+        if not turn.spoke:
+            self._close(turn, turn.outcome)
+        elif turn.segments_synthesised >= turn.segments_pushed and not self._output_active:
+            self._close(turn, turn.outcome)
+        else:
+            # Normally closed by the output going quiet; this is a backstop.
+            turn.timers.append(self.create_task(self._close_later(turn), name="turn-close-backstop"))
+
+    async def _close_later(self, turn: Turn) -> None:
+        await asyncio.sleep(self._close_timeout_s)
+        if self._turn is turn:
+            self._close(turn, turn.outcome)
+
+    def _close(self, turn: Turn, outcome: str) -> None:
+        if self._turn is not turn:
+            return
+        self._emit(ev.TURN_CLOSED, outcome=outcome)
+        self._turn = None
+        current = asyncio.current_task()
+        for timer in turn.timers:
+            if timer is not current:
+                timer.cancel()
+
+    async def _shutdown(self) -> None:
+        if self._reply_task is not None and not self._reply_task.done():
+            await self.cancel_task(self._reply_task)
+        if self._turn is not None:
+            self._close(self._turn, "abandoned")
+
+
+class TtsAudioObserver(BaseObserver):
+    """Reports synthesised audio leaving the TTS service to the turn processor."""
+
+    def __init__(self, tts: FrameProcessor, turns: VoiceTurnProcessor) -> None:
+        super().__init__()
+        self._tts = tts
+        self._turns = turns
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        if data.source is not self._tts:
+            return
+        if isinstance(data.frame, TTSAudioRawFrame):
+            self._turns.on_tts_audio()
+        elif isinstance(data.frame, TTSStoppedFrame):
+            self._turns.on_tts_stopped()
