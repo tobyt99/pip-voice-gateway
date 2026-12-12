@@ -14,6 +14,10 @@ one Pip is answering (`responding`, which owns the voice output).
   the voice and the earlier one closes as `superseded`.
 - Pip sometimes answers later, from a background task. Those follow-ups are
   spoken as their own turn as soon as nothing else is happening.
+
+The call page is kept up to date over the WebRTC data channel: the call
+state, what was heard and said (shown only, never stored), and per-turn
+timings for developer mode.
 """
 
 import asyncio
@@ -30,6 +34,7 @@ from pipecat.frames.frames import (
     InterruptionFrame,
     MetricsFrame,
     OutputAudioRawFrame,
+    OutputTransportMessageUrgentFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
@@ -92,6 +97,9 @@ class Turn:
     segments_synthesised: int = 0  # TTSStoppedFrame arrives once per spoken segment
     first_reply_segment: int = 0  # segments queued before the reply's first one (holding lines)
     last_spoken_ns: int | None = None
+    speech_end_ns: int | None = None
+    nod_started_ns: int | None = None
+    first_text_ns: int | None = None
     outcome: str = "completed"
     timers: list[asyncio.Task] = field(default_factory=list)
 
@@ -132,6 +140,8 @@ class VoiceTurnProcessor(FrameProcessor):
         self._follow_ups: list[FollowUp] = []
         self._follow_up_task: asyncio.Task | None = None
         self._shutting_down = False
+        self._ui_state: str | None = None
+        self._ui_tasks: set[asyncio.Task] = set()
 
     @property
     def current_turn(self) -> Turn | None:
@@ -147,6 +157,36 @@ class VoiceTurnProcessor(FrameProcessor):
             at_ns=at_ns,
             **attrs,
         )
+
+    # Call page
+
+    async def _send_ui(self, message: dict) -> None:
+        await self.push_frame(OutputTransportMessageUrgentFrame(message={"source": "pip-gateway", **message}))
+
+    def _send_ui_soon(self, message: dict) -> None:
+        task = self.create_task(self._send_ui(message), name="ui-message")
+        self._ui_tasks.add(task)
+        task.add_done_callback(self._ui_tasks.discard)
+
+    def _refresh_ui(self) -> None:
+        """Send the call state when it changes."""
+        listening, turn = self._listening, self._turn
+        if listening is not None:
+            state = "hearing" if listening.state is TurnState.LISTENING else "transcribing"
+        elif turn is not None:
+            state = "speaking" if self._audible(turn) else "thinking"
+        else:
+            state = "listening"
+        if state != self._ui_state and not self._shutting_down:
+            self._ui_state = state
+            self._send_ui_soon({"type": "state", "state": state})
+
+    async def stop_speaking(self) -> None:
+        """The Stop button on the call page: silence Pip without saying anything."""
+        turn = self._turn
+        if turn is not None and self._audible(turn):
+            await self.push_frame(InterruptionFrame())
+            self._close(turn, "stopped")
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -170,6 +210,7 @@ class VoiceTurnProcessor(FrameProcessor):
             await self._shutdown()
 
         await self.push_frame(frame, direction)
+        self._refresh_ui()
 
     # Speech and transcription
 
@@ -191,6 +232,7 @@ class VoiceTurnProcessor(FrameProcessor):
             await self.push_frame(InterruptionFrame())
             self._emit(responding, ev.INTERRUPTION_COMPLETED)
             self._close(responding, "interrupted")
+            await self._send_ui({"type": "interrupted", "turn": responding.turn_id})
 
     def _audible(self, turn: Turn) -> bool:
         """Pip's voice for this turn is playing or queued."""
@@ -208,6 +250,7 @@ class VoiceTurnProcessor(FrameProcessor):
             return
         now = time.monotonic_ns()
         turn.vad_stopped_ns = now
+        turn.speech_end_ns = now - int(frame.stop_secs * 1e9)
         turn.state = TurnState.TRANSCRIBING
         self._emit(turn, ev.SPEECH_ENDED, at_ns=now, vad_stop_secs=frame.stop_secs)
         self._emit(turn, ev.TURN_CONFIRMED, at_ns=now, method="vad_stop")
@@ -232,6 +275,7 @@ class VoiceTurnProcessor(FrameProcessor):
         if not text:
             self._close(turn, "empty")
             return
+        self._send_ui_soon({"type": "transcript", "role": "user", "turn": turn.turn_id, "text": text})
         if self._turn is not None:
             # Pip was still thinking. The new words go to Nod too and this turn takes over the voice.
             self._close(self._turn, "superseded")
@@ -265,6 +309,7 @@ class VoiceTurnProcessor(FrameProcessor):
         try:
             if self._assistant_session is None:
                 self._assistant_session = await self._adapter.create_session(self._user_id)
+            turn.nod_started_ns = time.monotonic_ns()
             self._emit(turn, ev.NOD_REQUEST_STARTED, adapter=self._adapter.name, char_count=len(text))
             message = UserMessage(text=text, request_id=turn.request_id or new_request_id())
             async for event in self._adapter.respond(self._assistant_session, message):
@@ -278,6 +323,8 @@ class VoiceTurnProcessor(FrameProcessor):
                     case Progress():
                         self._emit(turn, ev.NOD_PROGRESS, kind=event.kind)
                     case TextDelta():
+                        if turn.first_text_ns is None:
+                            turn.first_text_ns = time.monotonic_ns()
                         if event.source == "stream" and not first_token:
                             first_token = True
                             self._emit(turn, ev.NOD_FIRST_TOKEN)
@@ -326,6 +373,9 @@ class VoiceTurnProcessor(FrameProcessor):
         turn.segments_pushed += 1
         turn.last_spoken_ns = time.monotonic_ns()
         await self.push_frame(TTSSpeakFrame(speakable, append_to_context=False))
+        await self._send_ui({"type": "transcript", "role": "gateway" if holding else "pip", "turn": turn.turn_id,
+                             "text": speakable, "follow_up": turn.outcome == "follow_up"})
+        self._refresh_ui()
 
     async def _hold(self, turn: Turn) -> None:
         """Say the holding line when Pip has been silent for a while.
@@ -390,6 +440,21 @@ class VoiceTurnProcessor(FrameProcessor):
                 and turn.segments_synthesised >= turn.first_reply_segment):
             turn.first_audio = True
             self._emit(turn, ev.TTS_FIRST_AUDIO)
+            self._send_ui_soon({"type": "timing", "turn": turn.turn_id, **self._timings(turn)})
+
+    @staticmethod
+    def _timings(turn: Turn) -> dict:
+        """Rough per-turn milliseconds for developer mode. The stored telemetry is the reference."""
+        now = time.monotonic_ns()
+
+        def ms(start: int | None, end: int | None) -> int | None:
+            return None if start is None or end is None else round((end - start) / 1e6)
+
+        return {
+            "speech_end_to_audio_ms": ms(turn.speech_end_ns, now),
+            "transcribe_ms": ms(turn.vad_stopped_ns, turn.nod_started_ns),
+            "pip_first_text_ms": ms(turn.nod_started_ns, turn.first_text_ns),
+        }
 
     def on_tts_stopped(self) -> None:
         turn = self._turn
@@ -437,6 +502,7 @@ class VoiceTurnProcessor(FrameProcessor):
         else:
             return
         self._emit(turn, ev.TURN_CLOSED, outcome=outcome)
+        self._refresh_ui()
         current = asyncio.current_task()
         for timer in turn.timers:
             if timer is not current:
@@ -446,6 +512,8 @@ class VoiceTurnProcessor(FrameProcessor):
 
     async def _shutdown(self) -> None:
         self._shutting_down = True
+        for task in list(self._ui_tasks):
+            task.cancel()
         if self._follow_up_task is not None and not self._follow_up_task.done():
             await self.cancel_task(self._follow_up_task)
         for task in list(self._reply_tasks):

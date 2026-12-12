@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14161a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Pip">
+  <title>Pip</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="static/icon-192.png">
+  <link rel="apple-touch-icon" href="static/icon-192.png">
+  <link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+  <header>
+    <span class="name">Pip</span>
+    <span id="assistant" class="badge" hidden></span>
+    <span id="clock" class="clock" hidden>0:00</span>
+  </header>
+
+  <main>
+    <div id="orb" class="orb" data-state="idle" aria-hidden="true"><span></span></div>
+    <p id="status" class="status" role="status" aria-live="polite">Ready when you are</p>
+    <p id="hint" class="hint">Tap Call and just talk. Pip hears when you stop.</p>
+
+    <section id="transcript" class="transcript" aria-label="Transcript" hidden></section>
+    <section id="dev" class="dev" aria-label="Timings" hidden>
+      <table><thead><tr><th>Turn</th><th>Speech end to voice</th><th>Transcribe</th><th>Pip first words</th></tr></thead>
+        <tbody></tbody></table>
+    </section>
+  </main>
+
+  <footer>
+    <button id="call" class="primary">Call</button>
+    <div id="controls" class="controls" hidden>
+      <button id="mute" aria-pressed="false">Mute</button>
+      <button id="stop">Stop talking</button>
+      <button id="end" class="danger">End call</button>
+    </div>
+    <div class="toggles">
+      <label><input id="show-transcript" type="checkbox"> Transcript</label>
+      <label><input id="show-dev" type="checkbox"> Developer</label>
+    </div>
+  </footer>
+
+  <audio id="voice" autoplay playsinline></audio>
+  <script src="static/app.js"></script>
+</body>
+</html>

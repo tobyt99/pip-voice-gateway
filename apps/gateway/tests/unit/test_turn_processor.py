@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 
@@ -170,6 +171,7 @@ async def test_holding_line_audio_does_not_count_as_the_replys_first_audio(telem
     proc = processor(MockAdapter(), telemetry)
     turn = Turn(turn_id="t", vad_started_ns=0, spoke=True, segments_pushed=2, first_reply_segment=1)
     proc._turn = turn
+    proc._send_ui_soon = lambda message: None  # no pipeline here to carry call-page messages
     proc.on_tts_audio()  # still the holding line
     assert not turn.first_audio
     proc.on_tts_stopped()  # holding line finished
@@ -244,3 +246,34 @@ async def test_the_got_it_tone_plays_when_the_turn_ends(telemetry):
 async def test_no_tone_unless_asked(telemetry):
     down, _ = await run_test(processor(MockAdapter(), telemetry), frames_to_send=utterance("hello"))
     assert not [f for f in down if type(f) is OutputAudioRawFrame]
+
+
+
+def ui(frames, kind):
+    return [f.message for f in frames
+            if type(f).__name__ == "OutputTransportMessageUrgentFrame" and f.message.get("type") == kind]
+
+
+async def test_the_call_page_sees_states_and_both_sides_of_the_conversation(telemetry):
+    adapter = MockAdapter(replies={"hello": "Hi there."})
+    down, _ = await run_test(processor(adapter, telemetry), frames_to_send=utterance("hello"))
+    states = [m["state"] for m in ui(down, "state")]
+    assert states[:4] == ["listening", "hearing", "transcribing", "thinking"] and "speaking" in states
+    said = [(m["role"], m["text"]) for m in ui(down, "transcript")]
+    assert said == [("user", "hello"), ("pip", "Hi there.")]
+
+
+async def test_the_stop_button_silences_pip(telemetry):
+    adapter = MockAdapter(replies={"hello": "One. Two. Three."})
+    proc = processor(adapter, telemetry, close_timeout_s=5)
+
+    async def press_stop():
+        await asyncio.sleep(0.5)
+        await proc.stop_speaking()
+
+    task = asyncio.create_task(press_stop())
+    down, _ = await run_test(proc, frames_to_send=utterance("hello") + [SleepFrame(sleep=0.5)])
+    await task
+    assert any(isinstance(f, InterruptionFrame) for f in down)
+    (turn,) = await rows(telemetry, "SELECT outcome FROM turns")
+    assert turn["outcome"] == "stopped"

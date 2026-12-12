@@ -1,12 +1,13 @@
-"""HTTP server: serves the test client and handles WebRTC signalling.
+"""HTTP server: serves the call page and handles WebRTC signalling.
 
-Phase 1 binds to loopback only and is reached through an SSH port-forward,
-so the browser sees `http://localhost`, which counts as a secure context for
-the microphone. There is no authentication yet; it must not be exposed
-beyond loopback until there is (spec 13, ADR-002).
+It binds to loopback only and is reached through an SSH port-forward, so the
+browser sees `http://localhost`, which counts as a secure context for the
+microphone. There is no authentication yet; it must not be exposed beyond
+loopback until there is (spec 13, ADR-002).
 
-Routes mirror Pipecat's development runner (pipecat/runner/run.py 1217-1350)
-so Pipecat's prebuilt test client works unchanged.
+The call page lives in `web/` and is served at `/`. Signalling routes mirror
+Pipecat's development runner (pipecat/runner/run.py 1217-1350), so Pipecat's
+prebuilt test client still works at `/client/`.
 
 Usage: python -m pip_gateway.server
 """
@@ -15,10 +16,12 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.transports.base_transport import TransportParams
@@ -48,6 +51,8 @@ from pip_gateway.voice.turn_processor import TtsAudioObserver, VoiceTurnProcesso
 log = logging.getLogger(__name__)
 
 TRANSPORT = "smallwebrtc-lan"
+WEB = Path(__file__).parent / "web"
+NO_CACHE = {"Cache-Control": "no-cache"}
 
 
 def make_adapter(settings: Settings) -> AssistantAdapter:
@@ -126,6 +131,11 @@ class Gateway:
         )
         outcome = "ended"
 
+        @transport.event_handler("on_app_message")
+        async def _app_message(_transport, message, _sender):
+            if isinstance(message, dict) and message.get("type") == "stop_speaking":
+                await turns.stop_speaking()
+
         @transport.event_handler("on_client_disconnected")
         async def _disconnected(_transport, _client):
             await worker.cancel(reason="client disconnected")
@@ -158,10 +168,26 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="Pip Voice Gateway", version=pip_gateway.__version__, lifespan=lifespan)
     app.state.gateway = gateway
     app.mount("/client", PipecatPrebuiltUI)
+    app.mount("/static", StaticFiles(directory=WEB), name="static")
 
     @app.get("/", include_in_schema=False)
-    async def root():
-        return RedirectResponse(url="/client/")
+    async def page():
+        return FileResponse(WEB / "index.html", headers=NO_CACHE)
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def manifest():
+        return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json", headers=NO_CACHE)
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker():
+        return FileResponse(WEB / "sw.js", media_type="text/javascript", headers=NO_CACHE)
+
+    @app.get("/api/v1/client-config")
+    async def client_config():
+        return {
+            "assistant": "pip" if gateway.adapter.name == "nod" else "test",
+            "iceServers": [],
+        }
 
     @app.get("/api/v1/health")
     async def health():
