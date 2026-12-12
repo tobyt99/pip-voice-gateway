@@ -10,9 +10,10 @@ from pipecat.frames.frames import (
 )
 from pipecat.tests.utils import SleepFrame, run_test
 
+from pip_gateway.adapters.base import Deferred, Submitted
 from pip_gateway.adapters.mock import APPROVAL_NOTICE, MockAdapter
 from pip_gateway.telemetry.store import Telemetry
-from pip_gateway.voice.turn_processor import UNREACHABLE_NOTICE, VoiceTurnProcessor
+from pip_gateway.voice.turn_processor import HOLDING_LINE, UNREACHABLE_NOTICE, Turn, VoiceTurnProcessor
 
 
 @pytest.fixture
@@ -33,9 +34,9 @@ def utterance(text, stop_secs=0.8):
     ]
 
 
-def processor(adapter, telemetry):
+def processor(adapter, telemetry, **kwargs):
     return VoiceTurnProcessor(adapter=adapter, telemetry=telemetry, session_id="s1",
-                              configuration_id="sha256:test", close_timeout_s=0.05)
+                              configuration_id="sha256:test", close_timeout_s=0.05, **kwargs)
 
 
 async def rows(telemetry, sql):
@@ -120,3 +121,54 @@ async def test_transcripts_are_not_stored(telemetry):
     await run_test(processor(adapter, telemetry), frames_to_send=utterance("my bank PIN is four four two one"))
     await telemetry.stop()
     assert b"four four two one" not in open(telemetry.db_path, "rb").read()
+
+
+async def test_a_slow_reply_gets_the_holding_line_first_and_again_while_quiet(telemetry):
+    adapter = MockAdapter(replies={"hello": "Hi there."}, first_token_delay_s=0.45)
+    frames = utterance("hello")[:4] + [SleepFrame(sleep=0.7)]
+    down, _ = await run_test(processor(adapter, telemetry, hold_first_s=0.1, hold_repeat_s=0.2),
+                             frames_to_send=frames)
+    said = spoken(down)
+    assert said[-1] == "Hi there." and set(said[:-1]) == {HOLDING_LINE}
+    assert len(said) - 1 >= 2  # once after 0.1 s, again after each 0.2 s of quiet
+    (turn,) = await rows(telemetry, "SELECT outcome FROM turns")
+    assert turn["outcome"] == "completed"
+    holds = await rows(telemetry, "SELECT 1 FROM events WHERE event_type = 'holding.spoken'")
+    assert len(holds) == len(said) - 1
+
+
+async def test_a_quick_reply_gets_no_holding_line(telemetry):
+    adapter = MockAdapter(replies={"hello": "Hi there."})
+    down, _ = await run_test(processor(adapter, telemetry, hold_first_s=0.1), frames_to_send=utterance("hello"))
+    assert spoken(down) == ["Hi there."]
+
+
+async def test_a_deferred_reply_is_announced_and_frees_the_call(telemetry):
+    class Slow(MockAdapter):
+        async def respond(self, session_id, message):
+            yield Submitted(assistant_turn_id="t", assistant_message_id="m")
+            yield Deferred(waited_s=120.0, spoken_notice="Pip's still working on that.")
+
+    down, _ = await run_test(processor(Slow(), telemetry), frames_to_send=utterance("hello"))
+    assert spoken(down) == ["Pip's still working on that."]
+    (turn,) = await rows(telemetry, "SELECT outcome FROM turns")
+    assert turn["outcome"] == "deferred"
+    assert await rows(telemetry, "SELECT 1 FROM errors") == []
+
+
+async def test_a_call_that_ends_mid_reply_records_the_turn_as_abandoned(telemetry):
+    adapter = MockAdapter(first_token_delay_s=5.0)
+    await run_test(processor(adapter, telemetry), frames_to_send=utterance("hello")[:4])
+    (turn,) = await rows(telemetry, "SELECT outcome FROM turns")
+    assert turn["outcome"] == "abandoned"
+
+
+async def test_holding_line_audio_does_not_count_as_the_replys_first_audio(telemetry):
+    proc = processor(MockAdapter(), telemetry)
+    turn = Turn(turn_id="t", vad_started_ns=0, spoke=True, segments_pushed=2, first_reply_segment=1)
+    proc._turn = turn
+    proc.on_tts_audio()  # still the holding line
+    assert not turn.first_audio
+    proc.on_tts_stopped()  # holding line finished
+    proc.on_tts_audio()  # the reply
+    assert turn.first_audio

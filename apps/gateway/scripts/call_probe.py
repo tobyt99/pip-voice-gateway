@@ -13,6 +13,7 @@ does not include browser playback.
 import asyncio
 import fractions
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -27,7 +28,7 @@ RATE = 16_000
 FRAME_MS = 20
 SAMPLES = RATE * FRAME_MS // 1000
 REPLY_RMS = 300  # int16 RMS above which received audio counts as speech
-GAP_S = 8.0  # silence after each clip, so the reply can finish
+GAP_S = float(os.environ.get("PROBE_GAP_S", "8"))  # silence after each clip, so the reply can finish
 
 
 class ClipTrack(MediaStreamTrack):

@@ -35,6 +35,7 @@ from pip_gateway.adapters.base import (
     AssistantAdapter,
     Blocked,
     Completed,
+    Deferred,
     Failed,
     Progress,
     Running,
@@ -55,6 +56,7 @@ STT_PRE_ROLL_S = 1.0
 STT_TRAILING_SILENCE_S = 0.5
 
 UNREACHABLE_NOTICE = "Sorry, I couldn't reach Pip just now. Try again in a moment."
+HOLDING_LINE = "Still working on it."
 
 
 class TurnState(Enum):
@@ -71,10 +73,12 @@ class Turn:
     request_id: str | None = None
     vad_stopped_ns: int | None = None
     reply_done: bool = False
-    spoke: bool = False
+    spoke: bool = False  # reply text (not just the holding line) has been sent to TTS
     first_audio: bool = False
     segments_pushed: int = 0
     segments_synthesised: int = 0  # TTSStoppedFrame arrives once per spoken segment
+    first_reply_segment: int = 0  # segments queued before the reply's first one (holding lines)
+    last_spoken_ns: int | None = None
     outcome: str = "completed"
     timers: list[asyncio.Task] = field(default_factory=list)
 
@@ -90,6 +94,8 @@ class VoiceTurnProcessor(FrameProcessor):
         user_id: str = "toby",
         stt_timeout_s: float = 15.0,
         close_timeout_s: float = 120.0,
+        hold_first_s: float = 8.0,
+        hold_repeat_s: float = 20.0,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -100,6 +106,8 @@ class VoiceTurnProcessor(FrameProcessor):
         self._user_id = user_id
         self._stt_timeout_s = stt_timeout_s
         self._close_timeout_s = close_timeout_s
+        self._hold_first_s = hold_first_s
+        self._hold_repeat_s = hold_repeat_s
         self._assistant_session: str | None = None
         self._turn: Turn | None = None
         self._reply_task: asyncio.Task | None = None
@@ -184,6 +192,7 @@ class VoiceTurnProcessor(FrameProcessor):
         turn.state = TurnState.RESPONDING
         turn.request_id = new_request_id()
         self._reply_task = self.create_task(self._respond(turn, text), name="assistant-reply")
+        turn.timers.append(self.create_task(self._hold(turn), name="holding-line"))
 
     def _on_metrics(self, frame: MetricsFrame) -> None:
         if self._turn is None:
@@ -233,12 +242,17 @@ class VoiceTurnProcessor(FrameProcessor):
                         turn.outcome = "blocked"
                         self._emit(ev.NOD_REQUEST_BLOCKED, reason=event.reason)
                         await self._speak(turn, event.spoken_notice)
+                    case Deferred():
+                        turn.outcome = "deferred"
+                        self._emit(ev.NOD_DEFERRED, waited_us=int(event.waited_s * 1e6))
+                        await self._speak(turn, event.spoken_notice)
                     case Failed():
                         turn.outcome = "failed"
                         self._emit(ev.ERROR_OCCURRED, component="nod", error_type=event.code,
                                    detail=event.detail, retryable=event.retryable)
                         await self._speak(turn, event.spoken_notice)
         except asyncio.CancelledError:
+            turn.outcome = "abandoned"
             raise
         except Exception as exc:  # the turn must end cleanly whatever the adapter does
             turn.outcome = "failed"
@@ -249,31 +263,52 @@ class VoiceTurnProcessor(FrameProcessor):
             turn.reply_done = True
             self._close_if_quiet(turn)
 
-    async def _speak(self, turn: Turn, text: str) -> None:
+    async def _speak(self, turn: Turn, text: str, *, holding: bool = False) -> None:
         speakable = to_speakable(text)
         if not speakable:
             return
-        if not turn.spoke:
+        if not holding and not turn.spoke:
             turn.spoke = True
+            turn.first_reply_segment = turn.segments_pushed
             self._emit(ev.TTS_STARTED)
         turn.segments_pushed += 1
+        turn.last_spoken_ns = time.monotonic_ns()
         await self.push_frame(TTSSpeakFrame(speakable, append_to_context=False))
+
+    async def _hold(self, turn: Turn) -> None:
+        """Say the holding line when Pip has been silent for a while.
+
+        First after `hold_first_s` with nothing spoken, then whenever nothing
+        has been spoken for `hold_repeat_s`. Kept out of the reply timings.
+        """
+        started_ns = time.monotonic_ns()
+        while self._turn is turn and not turn.reply_done:
+            limit = self._hold_repeat_s if turn.last_spoken_ns else self._hold_first_s
+            quiet_s = (time.monotonic_ns() - (turn.last_spoken_ns or started_ns)) / 1e9
+            if quiet_s >= limit:
+                self._emit(ev.HOLDING_SPOKEN, waited_us=int((time.monotonic_ns() - started_ns) / 1e3))
+                await self._speak(turn, HOLDING_LINE, holding=True)
+                continue
+            await asyncio.sleep(limit - quiet_s)
 
     # Output and turn closing
 
     def on_tts_audio(self) -> None:
         """Called by `TtsAudioObserver` for each synthesised audio frame."""
         turn = self._turn
-        if turn is not None and turn.spoke and not turn.first_audio:
+        # TTS works through segments in order, so audio after the holding
+        # lines have finished belongs to the reply.
+        if (turn is not None and turn.spoke and not turn.first_audio
+                and turn.segments_synthesised >= turn.first_reply_segment):
             turn.first_audio = True
             self._emit(ev.TTS_FIRST_AUDIO)
 
     def on_tts_stopped(self) -> None:
         turn = self._turn
-        if turn is None or not turn.spoke:
+        if turn is None or turn.segments_pushed == 0:
             return
         turn.segments_synthesised += 1
-        if turn.reply_done and turn.segments_synthesised >= turn.segments_pushed:
+        if turn.spoke and turn.reply_done and turn.segments_synthesised >= turn.segments_pushed:
             self._emit(ev.TTS_COMPLETED, segments=turn.segments_pushed)
 
     def _on_output_started(self) -> None:
@@ -284,15 +319,16 @@ class VoiceTurnProcessor(FrameProcessor):
     def _on_output_stopped(self) -> None:
         self._output_active = False
         turn = self._turn
-        if turn is None or not turn.spoke:
+        if turn is None or turn.segments_pushed == 0:
             return
-        self._emit(ev.AUDIO_OUTPUT_STOPPED)
+        if turn.spoke:
+            self._emit(ev.AUDIO_OUTPUT_STOPPED)
         self._close_if_quiet(turn)
 
     def _close_if_quiet(self, turn: Turn) -> None:
         if self._turn is not turn or not turn.reply_done:
             return
-        if not turn.spoke:
+        if turn.segments_pushed == 0:
             self._close(turn, turn.outcome)
         elif turn.segments_synthesised >= turn.segments_pushed and not self._output_active:
             self._close(turn, turn.outcome)

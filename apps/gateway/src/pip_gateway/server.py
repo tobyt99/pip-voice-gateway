@@ -58,7 +58,8 @@ def make_adapter(settings: Settings) -> AssistantAdapter:
         token = os.environ.get("NOD_AUTH_TOKEN")
         if not token or not settings.nod_host_header:
             raise RuntimeError("NOD_AUTH_TOKEN and PVG_NOD_HOST must be set for the Nod adapter")
-        return NodAdapter(base_url=settings.nod_url, token=token, host_header=settings.nod_host_header)
+        return NodAdapter(base_url=settings.nod_url, token=token, host_header=settings.nod_host_header,
+                          reply_timeout_s=settings.nod_reply_timeout_s)
     raise ValueError(f"unknown adapter {settings.adapter!r}")
 
 

@@ -29,6 +29,7 @@ from pip_gateway.adapters.base import (
     AdapterCapabilities,
     Blocked,
     Completed,
+    Deferred,
     Failed,
     Progress,
     ReplyEvent,
@@ -50,7 +51,7 @@ APPROVAL_PENDING_NOTICE = (
     "There's an approval waiting in Telegram or the Nod app. Deal with that and I'll carry on."
 )
 APPROVAL_REQUESTED_NOTICE = "That needs your approval. You'll find it in Telegram or the Nod app."
-TIMEOUT_NOTICE = "Pip is taking a while with that. The answer will show up in the app."
+TIMEOUT_NOTICE = "Pip's still working on that. The answer will be in the chat."
 FAILED_NOTICE = "Sorry, Pip couldn't finish that one."
 CANCELLED_NOTICE = "Pip stopped that request."
 UNREACHABLE_NOTICE = "Sorry, I couldn't reach Pip just now. Try again in a moment."
@@ -102,7 +103,7 @@ class NodAdapter:
         base_url: str,
         token: str,
         host_header: str,
-        reply_timeout_s: float = 180.0,
+        reply_timeout_s: float = 120.0,
         poll_interval_s: float = 2.0,
         http: httpx.AsyncClient | None = None,
         listen_events: bool = True,
@@ -238,8 +239,7 @@ class NodAdapter:
         while True:
             now = time.monotonic()
             if now >= deadline:
-                yield Failed(code="timeout", detail=f"no finished reply after {self._reply_timeout_s:.0f} s",
-                             retryable=False, spoken_notice=TIMEOUT_NOTICE)
+                yield Deferred(waited_s=self._reply_timeout_s, spoken_notice=TIMEOUT_NOTICE)
                 return
             try:
                 event = await asyncio.wait_for(listener.queue.get(), timeout=max(0.05, min(next_poll, deadline) - now))

@@ -9,11 +9,12 @@ import json
 import httpx
 import pytest
 
-from pip_gateway.adapters.base import Blocked, Completed, Failed, Running, Submitted, TextDelta, UserMessage
+from pip_gateway.adapters.base import Blocked, Completed, Deferred, Failed, Running, Submitted, TextDelta, UserMessage
 from pip_gateway.adapters.nod import (
     APPROVAL_PENDING_NOTICE,
     APPROVAL_REQUESTED_NOTICE,
     DISPLAY_MARKER,
+    TIMEOUT_NOTICE,
     VOICE_INSTRUCTION,
     NodAdapter,
     parse_sse_line,
@@ -213,10 +214,10 @@ async def test_client_errors_are_not_retried():
     assert isinstance(events[-1], Failed) and events[-1].code == "http_409"
 
 
-async def test_a_reply_that_never_finishes_times_out_without_resending():
+async def test_a_slow_reply_is_deferred_to_the_chat_without_resending():
     fake = FakeNod([state(), state([user_msg()], [turn("running")])])
     events = await collect(adapter_for(fake, reply_timeout_s=0.2))
-    assert isinstance(events[-1], Failed) and events[-1].code == "timeout"
+    assert events[-1] == Deferred(waited_s=0.2, spoken_notice=TIMEOUT_NOTICE)
     assert len(fake.posts) == 1
 
 

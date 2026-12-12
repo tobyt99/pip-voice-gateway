@@ -35,6 +35,7 @@ class Settings:
     adapter: Literal["mock", "nod"] = "mock"
     nod_url: str = "http://127.0.0.1:4310"
     nod_host_header: str = ""  # must match the host in Nod's NOD_PUBLIC_URL (Nod access.ts:39-61)
+    nod_reply_timeout_s: float = 120.0
     stt_model: str = "base"
     stt_compute_type: str = "int8"
     stt_threads: int = 4
@@ -56,6 +57,7 @@ class Settings:
             adapter=_env("ADAPTER", cls.adapter),  # type: ignore[arg-type]
             nod_url=_env("NOD_URL", cls.nod_url),
             nod_host_header=_env("NOD_HOST", cls.nod_host_header),
+            nod_reply_timeout_s=float(_env("NOD_REPLY_TIMEOUT_S", str(cls.nod_reply_timeout_s))),
             stt_model=_env("STT_MODEL", cls.stt_model),
             stt_compute_type=_env("STT_COMPUTE_TYPE", cls.stt_compute_type),
             stt_threads=int(_env("STT_THREADS", str(cls.stt_threads))),
@@ -91,6 +93,7 @@ class Settings:
             "nod_adapter": adapter_name,
             "nod_adapter_version": adapter_version,
             "nod_streaming_enabled": nod_streaming,
+            "nod_reply_timeout_s": self.nod_reply_timeout_s,
             "host_architecture": platform.machine(),
         }
 

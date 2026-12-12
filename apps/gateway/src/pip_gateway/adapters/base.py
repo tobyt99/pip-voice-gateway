@@ -3,7 +3,7 @@
 Nod accepts a message and replies later, sometimes with streamed deltas and
 sometimes all at once (ADR-001). `respond()` hides that: it yields
 `TextDelta`s in speaking order and never repeats text, then exactly one
-terminal event (`Completed`, `Blocked` or `Failed`).
+terminal event (`Completed`, `Blocked`, `Deferred` or `Failed`).
 """
 
 from collections.abc import AsyncIterator
@@ -69,6 +69,18 @@ class Blocked:
 
 
 @dataclass(frozen=True)
+class Deferred:
+    """The assistant is still working, but the call stops waiting for it.
+
+    Not a failure: the reply still arrives in the chat. The gateway speaks
+    `spoken_notice` and frees the call for the next turn.
+    """
+
+    waited_s: float
+    spoken_notice: str
+
+
+@dataclass(frozen=True)
 class Failed:
     code: str
     detail: str
@@ -77,8 +89,8 @@ class Failed:
     spoken_notice: str
 
 
-ReplyEvent = Submitted | Running | Progress | TextDelta | Completed | Blocked | Failed
-TERMINAL_EVENTS = (Completed, Blocked, Failed)
+ReplyEvent = Submitted | Running | Progress | TextDelta | Completed | Blocked | Deferred | Failed
+TERMINAL_EVENTS = (Completed, Blocked, Deferred, Failed)
 
 
 class AssistantAdapter(Protocol):
