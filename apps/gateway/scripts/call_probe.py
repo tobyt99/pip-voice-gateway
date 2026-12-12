@@ -35,6 +35,7 @@ SAMPLES = RATE * FRAME_MS // 1000
 REPLY_RMS = 300  # int16 RMS above which received audio counts as speech
 PAUSE_S = float(os.environ.get("PROBE_PAUSE_S", "2"))  # quiet after a turn closes, before the next clip
 TURN_WAIT_S = float(os.environ.get("PROBE_TURN_WAIT_S", "150"))  # give up waiting for a turn to close
+FOLLOW_UP_WAIT_S = float(os.environ.get("PROBE_FOLLOW_UP_WAIT_S", "0"))  # then wait this long for a follow-up turn
 SILENCE = np.zeros(SAMPLES, dtype=np.int16)
 
 
@@ -113,6 +114,17 @@ async def wait_for_turn(base: str) -> str:
     return "still open"
 
 
+async def wait_for_follow_up(base: str) -> bool:
+    """After a turn closes, wait for a follow-up turn to open and close again."""
+    started = time.monotonic()
+    while time.monotonic() - started < FOLLOW_UP_WAIT_S:
+        if await asyncio.to_thread(turn_active, base):
+            await wait_for_turn(base)
+            return True
+        await asyncio.sleep(0.5)
+    return False
+
+
 async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     track = ClipTrack()
@@ -167,9 +179,14 @@ async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
         await track.play(load(path)).wait()
         end = track.clip_end
         status = await wait_for_turn(base)
+        if FOLLOW_UP_WAIT_S and status == "closed":
+            follow_up = await wait_for_follow_up(base)
+            status += "; follow-up turn" if follow_up else "; no follow-up"
         reply = next((s for s in speech_starts if s > end), None)
         latency = f"{reply - end:.2f} s" if reply else "no reply heard"
-        print(f"{path.name}: turn {status}; clip end to first audio received: {latency}", flush=True)
+        heard = ", ".join(f"{s - end:.1f}" for s in speech_starts if s > end)
+        print(f"{path.name}: turn {status}; clip end to first audio received: {latency}; "
+              f"audio started at +[{heard}] s", flush=True)
         await asyncio.sleep(PAUSE_S)
 
     done.set()

@@ -42,3 +42,12 @@ The client-observed figures for these five (8.3 to 9.8 s) are the holding line, 
 ## Resources
 
 Gateway container CPU across the call: median 41% (VAD and WebRTC while idle), 90th percentile 138%, peak 235% (Whisper bursts). Memory peaked at 711 MiB. No turn was ignored, dropped or deferred.
+
+## Follow-up check (14:39 to 14:44 UTC)
+
+After background answers were added (commit `88fd74f`), three of the tool questions were sent again on one call: calendar tomorrow, new emails, next meeting. Session `01M9NB3FH1Z8THXBX86VZGEYBS`. The probe waited up to 120 s after each turn for a follow-up turn.
+
+- New emails: Pip said "I'll check" (not streamed, 20 s). The background answer arrived 88.9 s after the question was sent, and the gateway spoke it as a `follow_up` turn. The laptop heard it 90.8 s after the clip ended.
+- Calendar tomorrow and next meeting: this time Pip answered directly in its own turn, streamed (8.3 s and about 8 s to first text), so there was nothing to follow up.
+
+Pip chooses between answering directly and handing off to a background task. The same question went both ways on the same day.
