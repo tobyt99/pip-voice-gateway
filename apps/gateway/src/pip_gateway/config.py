@@ -49,6 +49,12 @@ class Settings:
     smart_turn_vad_stop_secs: float = 0.2
     smart_turn_max_silence_secs: float = 1.5  # end the turn after this much silence whatever the model says
     got_it_cue: bool = True
+    # ADR-005: a fast front model holds the conversation and hands off to the assistant adapter.
+    front: bool = True  # used only when OPENROUTER_API_KEY is set
+    front_model: str = "anthropic/claude-haiku-5.5"
+    pip_config_dir: str = "/pip-config"
+    recent_chat_count: int = 6
+    call_summary: bool = True
     git_commit: str = "unknown"
 
     @classmethod
@@ -81,8 +87,17 @@ class Settings:
             smart_turn_max_silence_secs=float(_env("SMART_TURN_MAX_SILENCE_SECS",
                                                    str(cls.smart_turn_max_silence_secs))),
             got_it_cue=_env("GOT_IT_CUE", "1" if cls.got_it_cue else "0") not in ("0", "false", "no"),
+            front=_env("FRONT", "1" if cls.front else "0") not in ("0", "false", "no"),
+            front_model=_env("FRONT_MODEL", cls.front_model),
+            pip_config_dir=_env("PIP_CONFIG_DIR", cls.pip_config_dir),
+            recent_chat_count=int(_env("RECENT_CHAT_COUNT", str(cls.recent_chat_count))),
+            call_summary=_env("CALL_SUMMARY", "1" if cls.call_summary else "0") not in ("0", "false", "no"),
             git_commit=_env("GIT_COMMIT", "unknown"),
         )
+
+    @property
+    def front_active(self) -> bool:
+        return self.front and bool(os.environ.get("OPENROUTER_API_KEY"))
 
     @property
     def vad_stop_secs(self) -> float:
@@ -101,6 +116,7 @@ class Settings:
             "turn_detection": self.turn_detection,
             "smart_turn_max_silence_secs": self.smart_turn_max_silence_secs if self.turn_detection == "smart" else None,
             "got_it_cue": self.got_it_cue,
+            "front_model": self.front_model if self.front_active else None,
             "stt_provider": "faster-whisper",
             "stt_model": self.stt_model,
             "stt_quantisation": self.stt_compute_type,

@@ -397,9 +397,8 @@ class VoiceTurnProcessor(FrameProcessor):
     # Follow-ups
 
     def _watch_for_follow_ups(self, message_id: str | None) -> None:
-        if message_id is None:
-            return
-        self._sent_messages[message_id] = time.monotonic_ns()
+        if message_id is not None:
+            self._sent_messages[message_id] = time.monotonic_ns()
         if self._follow_up_task is None:
             self._follow_up_task = self.create_task(self._follow_up_loop(), name="follow-ups")
 

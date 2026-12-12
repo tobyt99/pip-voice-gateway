@@ -39,6 +39,7 @@ from pip_gateway.adapters.base import (
     TextDelta,
     UserMessage,
 )
+from pip_gateway.ids import new_request_id
 
 log = logging.getLogger(__name__)
 
@@ -144,6 +145,32 @@ class NodAdapter:
 
     async def create_session(self, user_id: str) -> str:
         return (await self._get_state())["threadId"]
+
+    async def recent_messages(self, count: int) -> list[tuple[str, str]]:
+        """The last few chat messages as (role, text), for the front model's context (ADR-005).
+
+        Read-only. The voice instruction is stripped from gateway messages, and
+        long messages are cut, so only what Toby and Pip actually said is used.
+        """
+        state = await self._get_state()
+        out: list[tuple[str, str]] = []
+        for m in state.get("messages", []):
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            text = (m.get("text") or "").removeprefix(VOICE_INSTRUCTION).strip()
+            if text:
+                out.append((role, text[:400]))
+        return out[-count:]
+
+    async def post_note(self, text: str, display: str) -> None:
+        """Post a message to the main thread without waiting for Pip's reply (call summaries)."""
+        state = await self._get_state()
+        body = {"text": text, "displayText": display, "clientMessageId": new_request_id(),
+                "threadId": state["threadId"]}
+        resp = await self._http.post("/api/messages", json=body)
+        if resp.status_code != 200:
+            raise NodError(f"http_{resp.status_code}", _error_text(resp), retryable=False)
 
     async def cancel(self, request_id: str) -> bool:
         # Nod's only chat stop is thread-wide (thread.ts:1182-1267). Never used.

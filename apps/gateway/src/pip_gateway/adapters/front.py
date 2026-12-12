@@ -1,0 +1,281 @@
+"""Per-call front adapter (ADR-005).
+
+The fast front model answers every turn. When it calls `ask_pip`, its short
+"let me check" line is spoken at once and the request goes to Nod in the
+background, through the ordinary Nod adapter (approval guard included).
+Nod's answer, and any later background answer, goes back into the front
+model's conversation and comes out as a retold follow-up.
+
+If the front model fails, the turn falls back to sending the words straight
+to Nod, and Nod's answer is spoken as written.
+"""
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import AsyncIterator, Set as AbstractSet
+from dataclasses import dataclass, field
+
+from pip_gateway.adapters.base import (
+    AdapterCapabilities,
+    AssistantAdapter,
+    Blocked,
+    Completed,
+    Deferred,
+    Failed,
+    FollowUp,
+    Progress,
+    ReplyEvent,
+    Submitted,
+    TextDelta,
+    UserMessage,
+)
+from pip_gateway.adapters.front_model import FrontDone, FrontModel, FrontModelError, TextChunk, ToolCall
+from pip_gateway.adapters.front_prompt import TOOLS, back_office_message, system_prompt
+from pip_gateway.ids import new_id, new_request_id
+from pip_gateway.telemetry import events as ev
+from pip_gateway.telemetry.store import Telemetry
+
+log = logging.getLogger(__name__)
+
+SKIP = "SKIP"
+FALLBACK_NOTICE = "Bear with me, I'm checking properly."
+STILL_WAITING = "Still checking that one, bear with me."
+
+
+@dataclass
+class _Job:
+    request: str
+    started_ns: int
+    nod_message_id: str | None = None
+    reminded: bool = False
+
+
+@dataclass
+class FrontAdapter:
+    front: FrontModel
+    nod: AssistantAdapter
+    telemetry: Telemetry
+    session_id: str
+    configuration_id: str
+    guide: str = ""
+    recent_chat_count: int = 6
+    still_waiting_s: float = 25.0
+    name: str = "front"
+    version: str = "1"
+    capabilities: AdapterCapabilities = field(
+        default_factory=lambda: AdapterCapabilities(streaming=True, cancellation=False, progress_events=True))
+    _messages: list[dict] = field(default_factory=list)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _results: asyncio.Queue = field(default_factory=asyncio.Queue)  # (request, text, verbatim)
+    _jobs: dict[str, _Job] = field(default_factory=dict)
+    _nod_session: str | None = None
+    _tasks: set[asyncio.Task] = field(default_factory=set)
+    _nod_ids: set[str] = field(default_factory=set)  # Nod message ids sent on this call
+    _front_only_turns: int = 0
+    _handoffs: int = 0
+
+    # AssistantAdapter
+
+    async def connect(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+
+    async def health_check(self) -> bool:
+        return True
+
+    async def create_session(self, user_id: str) -> str:
+        self._nod_session = await self.nod.create_session(user_id)
+        recent: list[tuple[str, str]] = []
+        recent_messages = getattr(self.nod, "recent_messages", None)
+        if recent_messages is not None:
+            try:
+                recent = await recent_messages(self.recent_chat_count)
+            except Exception as exc:  # context is a nicety; the call goes on without it
+                log.warning("could not read recent chat: %s", exc)
+        self._messages = [{"role": "system", "content": system_prompt(guide=self.guide, recent_chat=recent)}]
+        self._spawn(self._watch_nod_follow_ups())
+        return f"front-{self.session_id}"
+
+    async def cancel(self, request_id: str) -> bool:
+        return False
+
+    async def respond(self, session_id: str, message: UserMessage) -> AsyncIterator[ReplyEvent]:
+        yield Submitted(assistant_turn_id=None, assistant_message_id=None)
+        async with self._lock:
+            self._messages.append({"role": "user", "content": message.text})
+            try:
+                handed_off = False
+                async for event in self._generate():
+                    if isinstance(event, ToolCall):
+                        handed_off = True
+                        yield Progress(kind="tool", title="ask_pip")
+                    else:
+                        yield event
+            except FrontModelError as exc:
+                self._emit(ev.ERROR_OCCURRED, component="front", error_type="front_model", detail=str(exc)[:300],
+                           retryable=True)
+                self._messages.pop()  # the turn goes to Nod instead
+                self._start_job(message.text, verbatim=True)
+                yield TextDelta(text=FALLBACK_NOTICE, source="final")
+                handed_off = True
+        if not handed_off:
+            self._front_only_turns += 1
+        yield Completed(streamed=True, delta_count=0, tool_steps=int(handed_off), char_count=0)
+
+    async def follow_ups(self, message_ids: AbstractSet[str]) -> AsyncIterator[FollowUp]:
+        while True:
+            request, text, verbatim = await self._results.get()
+            if text is None:  # still-waiting reminder
+                yield FollowUp(text=STILL_WAITING, reply_to_message_id="", assistant_message_id=new_id())
+                continue
+            if verbatim:
+                yield FollowUp(text=text, reply_to_message_id="", assistant_message_id=new_id())
+                continue
+            retold = await self._retell(request, text)
+            if retold:
+                yield FollowUp(text=retold, reply_to_message_id="", assistant_message_id=new_id())
+
+    # Front model
+
+    async def _generate(self) -> AsyncIterator[TextDelta | ToolCall]:
+        """One front-model reply: stream its words, start a Nod job for each ask_pip call."""
+        started = time.monotonic_ns()
+        self._emit(ev.FRONT_REQUEST_STARTED)
+        text, held, calls, first = "", "", [], False
+        done = FrontDone()
+        async for event in self.front.stream(self._messages, TOOLS):
+            match event:
+                case TextChunk():
+                    if not first:
+                        first = True
+                        self._emit(ev.FRONT_FIRST_TOKEN, since_request_us=(time.monotonic_ns() - started) // 1000)
+                    text += event.text
+                    held += event.text
+                    # Hold back what could still become "SKIP"; release it once it can't.
+                    if not SKIP.startswith(text.strip().upper()):
+                        yield TextDelta(text=held, source="stream")
+                        held = ""
+                case ToolCall():
+                    if not first:
+                        first = True
+                        self._emit(ev.FRONT_FIRST_TOKEN, since_request_us=(time.monotonic_ns() - started) // 1000)
+                    calls.append(event)
+                case FrontDone():
+                    done = event
+        assistant: dict = {"role": "assistant", "content": text or None}
+        if calls:
+            assistant["tool_calls"] = [{"id": c.call_id, "type": "function",
+                                        "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
+                                       for c in calls]
+        self._messages.append(assistant)
+        for call in calls:
+            request = str(call.arguments.get("request") or "").strip()
+            if call.name == "ask_pip" and request:
+                self._start_job(request)
+                result = "Handed to the back office. Its answer will arrive later as a back-office message."
+            else:
+                result = "Unknown tool or empty request; nothing was done."
+            self._messages.append({"role": "tool", "tool_call_id": call.call_id, "content": result})
+            yield call
+        self._emit(ev.FRONT_COMPLETED, handoffs=len(calls), char_count=len(text), cost_usd=done.cost_usd,
+                   served_by=done.served_by, total_us=(time.monotonic_ns() - started) // 1000)
+
+    async def _retell(self, request: str, result: str) -> str:
+        async with self._lock:
+            self._messages.append({"role": "user", "content": back_office_message(request, result)})
+            spoken = ""
+            try:
+                async for event in self._generate():
+                    if isinstance(event, TextDelta):
+                        spoken += event.text
+            except FrontModelError as exc:
+                self._emit(ev.ERROR_OCCURRED, component="front", error_type="front_model_retell",
+                           detail=str(exc)[:300], retryable=True)
+                return result  # say Nod's words as written
+            spoken = spoken.strip()
+            return "" if spoken.upper().startswith(SKIP) else spoken
+
+    # Nod jobs
+
+    def _start_job(self, request: str, *, verbatim: bool = False) -> None:
+        self._handoffs += 1
+        job_id = new_id()
+        self._jobs[job_id] = _Job(request=request, started_ns=time.monotonic_ns())
+        self._emit(ev.HANDOFF_STARTED, job_id=job_id, char_count=len(request))
+        self._spawn(self._run_job(job_id, verbatim))
+        self._spawn(self._remind(job_id))
+
+    async def _run_job(self, job_id: str, verbatim: bool) -> None:
+        job = self._jobs[job_id]
+        answer, outcome = "", "completed"
+        try:
+            async for event in self.nod.respond(self._nod_session or "", UserMessage(job.request, new_request_id())):
+                match event:
+                    case Submitted():
+                        job.nod_message_id = event.assistant_message_id
+                        if event.assistant_message_id:
+                            self._nod_ids.add(event.assistant_message_id)
+                    case TextDelta():
+                        answer += event.text
+                    case Blocked() | Deferred() | Failed():
+                        outcome = type(event).__name__.lower()
+                        answer = (answer + " " + event.spoken_notice).strip()
+        except Exception as exc:  # the call must carry on whatever Nod does
+            outcome = "error"
+            answer = "Sorry, I couldn't reach the back office just now."
+            log.warning("handoff failed: %s", exc)
+        finally:
+            self._emit(ev.HANDOFF_COMPLETED, job_id=job_id, outcome=outcome, char_count=len(answer),
+                       nod_us=(time.monotonic_ns() - job.started_ns) // 1000,
+                       nod_message_id=job.nod_message_id)
+            self._jobs.pop(job_id, None)
+        if answer.strip():
+            await self._results.put((job.request, answer.strip(), verbatim))
+
+    async def _remind(self, job_id: str) -> None:
+        await asyncio.sleep(self.still_waiting_s)
+        job = self._jobs.get(job_id)
+        if job is not None and not job.reminded:
+            job.reminded = True
+            await self._results.put((job.request, None, False))
+
+    async def _watch_nod_follow_ups(self) -> None:
+        async for follow_up in self.nod.follow_ups(self._nod_ids):
+            request = next((j.request for j in self._jobs.values()
+                            if j.nod_message_id == follow_up.reply_to_message_id), "an earlier request")
+            self._emit(ev.NOD_FOLLOW_UP, nod_message_id=follow_up.assistant_message_id,
+                       reply_to_message_id=follow_up.reply_to_message_id, char_count=len(follow_up.text))
+            await self._results.put((request, follow_up.text, False))
+
+    # Call summary
+
+    async def call_summary(self) -> str | None:
+        """A short summary of the parts of the call Nod has not seen, or None if there are none."""
+        if self._front_only_turns == 0:
+            return None
+        async with self._lock:
+            messages = [*self._messages, {"role": "user", "content": (
+                "[The call has ended. Write a summary of anything said on this call that the back office has not "
+                "already seen, in two or three plain sentences for Toby's chat history. Leave out greetings, "
+                "small talk and anything already handed off. If nothing is worth keeping, reply with exactly SKIP.]")}]
+            text = ""
+            async for event in self.front.stream(messages, []):
+                if isinstance(event, TextChunk):
+                    text += event.text
+        text = text.strip()
+        return None if not text or text.upper().startswith(SKIP) else text
+
+    # Helpers
+
+    def _spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _emit(self, event_type: str, **attrs) -> None:
+        self.telemetry.emit(event_type, session_id=self.session_id, configuration_id=self.configuration_id, **attrs)

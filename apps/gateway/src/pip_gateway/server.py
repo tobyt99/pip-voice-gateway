@@ -38,6 +38,9 @@ from pipecat_ai_prebuilt.frontend import PipecatPrebuiltUI
 
 import pip_gateway
 from pip_gateway.adapters.base import AssistantAdapter
+from pip_gateway.adapters.front import FrontAdapter
+from pip_gateway.adapters.front_model import OpenRouterFrontModel
+from pip_gateway.adapters.front_prompt import load_guide
 from pip_gateway.adapters.mock import MockAdapter
 from pip_gateway.adapters.nod import NodAdapter
 from pip_gateway.config import Settings
@@ -104,6 +107,21 @@ class Gateway:
         await self.adapter.close()
         await self.telemetry.stop()
 
+    async def _post_call_summary(self, front: FrontAdapter, session_id: str) -> None:
+        """Post a short summary of the call's front-model-only parts to the Nod chat (ADR-005)."""
+        post_note = getattr(self.adapter, "post_note", None)
+        if post_note is None:
+            return
+        try:
+            summary = await asyncio.wait_for(front.call_summary(), timeout=30)
+            if summary:
+                await post_note(f"[Voice call summary, for your memory. No reply needed.]\n{summary}",
+                                f"🎙️ Call summary: {summary}")
+                self.telemetry.emit(ev.CALL_SUMMARY_POSTED, session_id=session_id, char_count=len(summary))
+        except Exception as exc:  # a lost summary must not break anything
+            self.telemetry.emit(ev.ERROR_OCCURRED, session_id=session_id, component="front",
+                                error_type="call_summary", detail=str(exc)[:300], retryable=False)
+
     async def run_call(self, connection: SmallWebRTCConnection, session_id: str) -> None:
         settings = self.settings
         self.active_session = session_id
@@ -117,7 +135,15 @@ class Gateway:
             params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
         )
         tts = make_tts(settings)
-        turns = VoiceTurnProcessor(adapter=self.adapter, telemetry=self.telemetry, session_id=session_id,
+        front: FrontAdapter | None = None
+        if settings.front_active:
+            # The key comes only from the environment and is never logged (hard rule 5).
+            front = FrontAdapter(
+                front=OpenRouterFrontModel(api_key=os.environ["OPENROUTER_API_KEY"], model=settings.front_model),
+                nod=self.adapter, telemetry=self.telemetry, session_id=session_id, configuration_id=config_id,
+                guide=load_guide(settings.pip_config_dir), recent_chat_count=settings.recent_chat_count,
+            )
+        turns = VoiceTurnProcessor(adapter=front or self.adapter, telemetry=self.telemetry, session_id=session_id,
                                    configuration_id=config_id, got_it_cue=settings.got_it_cue)
         self.turns = turns
         gate = make_turn_gate(settings)
@@ -150,6 +176,10 @@ class Gateway:
                                 error_type=type(exc).__name__, detail=str(exc)[:500], retryable=True)
             raise
         finally:
+            if front is not None:
+                await front.close()
+                if settings.call_summary:
+                    asyncio.create_task(self._post_call_summary(front, session_id))
             self.telemetry.emit(ev.SESSION_ENDED, session_id=session_id, outcome=outcome)
             if self.active_session == session_id:
                 self.active_session = None
