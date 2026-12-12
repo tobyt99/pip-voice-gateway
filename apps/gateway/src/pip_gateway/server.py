@@ -1,0 +1,202 @@
+"""HTTP server: serves the test client and handles WebRTC signalling.
+
+Phase 1 binds to loopback only and is reached through an SSH port-forward,
+so the browser sees `http://localhost`, which counts as a secure context for
+the microphone. There is no authentication yet; it must not be exposed
+beyond loopback until there is (spec 13, ADR-002).
+
+Routes mirror Pipecat's development runner (pipecat/runner/run.py 1217-1350)
+so Pipecat's prebuilt test client works unchanged.
+
+Usage: python -m pip_gateway.server
+"""
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+import uvicorn
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.transports.base_transport import TransportParams
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.request_handler import (
+    IceCandidate,
+    SmallWebRTCPatchRequest,
+    SmallWebRTCRequest,
+    SmallWebRTCRequestHandler,
+)
+from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+from pipecat.workers.runner import WorkerRunner
+from pipecat_ai_prebuilt.frontend import PipecatPrebuiltUI
+
+import pip_gateway
+from pip_gateway.adapters.base import AssistantAdapter
+from pip_gateway.adapters.mock import MockAdapter
+from pip_gateway.config import Settings
+from pip_gateway.ids import new_id
+from pip_gateway.telemetry import events as ev
+from pip_gateway.telemetry import retention, schema
+from pip_gateway.telemetry.store import Telemetry
+from pip_gateway.voice.services import load_whisper, make_stt, make_tts, make_vad
+from pip_gateway.voice.turn_processor import TtsAudioObserver, VoiceTurnProcessor
+
+log = logging.getLogger(__name__)
+
+TRANSPORT = "smallwebrtc-lan"
+
+
+def make_adapter(settings: Settings) -> AssistantAdapter:
+    if settings.adapter == "mock":
+        return MockAdapter(first_token_delay_s=0.3, chunk_delay_s=0.05)
+    raise ValueError(f"adapter {settings.adapter!r} is not available yet")
+
+
+class Gateway:
+    """Owns the shared pieces and the one active call (Phase 1: one user, one call)."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.telemetry = Telemetry(settings.db_path)
+        self.adapter = make_adapter(settings)
+        self.webrtc = SmallWebRTCRequestHandler()
+        self.pending: set[str] = set()
+        self.active_session: str | None = None
+        self.ready = False
+
+    async def start(self) -> None:
+        await self.telemetry.start()
+        await asyncio.to_thread(self._prune)
+        await self.adapter.connect()
+        # Spec 15: models load before the gateway reports ready.
+        await asyncio.to_thread(load_whisper, self.settings)
+        await asyncio.to_thread(make_tts, self.settings)
+        self.ready = True
+
+    def _prune(self) -> None:
+        conn = schema.connect(self.settings.db_path)
+        try:
+            schema.migrate(conn)
+            deleted = retention.prune(conn, self.settings.retention_days)
+            log.info("retention: deleted %s", deleted)
+        finally:
+            conn.close()
+
+    async def stop(self) -> None:
+        await self.webrtc.close()
+        await self.adapter.close()
+        await self.telemetry.stop()
+
+    async def run_call(self, connection: SmallWebRTCConnection, session_id: str) -> None:
+        settings = self.settings
+        self.active_session = session_id
+        config_id = self.telemetry.register_configuration(
+            settings.snapshot(transport=TRANSPORT, adapter_name=self.adapter.name,
+                              adapter_version=self.adapter.version,
+                              nod_streaming=self.adapter.capabilities.streaming)
+        )
+        transport = SmallWebRTCTransport(
+            webrtc_connection=connection,
+            params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
+        )
+        tts = make_tts(settings)
+        turns = VoiceTurnProcessor(adapter=self.adapter, telemetry=self.telemetry, session_id=session_id,
+                                   configuration_id=config_id)
+        pipeline = Pipeline([transport.input(), make_vad(settings), make_stt(settings), turns, tts,
+                             transport.output()])
+        worker = PipelineWorker(
+            pipeline,
+            params=PipelineParams(enable_metrics=True),
+            observers=[TtsAudioObserver(tts, turns)],
+            idle_timeout_secs=None,
+        )
+        outcome = "ended"
+
+        @transport.event_handler("on_client_disconnected")
+        async def _disconnected(_transport, _client):
+            await worker.cancel(reason="client disconnected")
+
+        self.telemetry.emit(ev.SESSION_STARTED, session_id=session_id, configuration_id=config_id,
+                            transport=TRANSPORT)
+        try:
+            await WorkerRunner(handle_sigint=False).run(worker)
+        except Exception as exc:
+            outcome = "failed"
+            self.telemetry.emit(ev.ERROR_OCCURRED, session_id=session_id, component="pipeline",
+                                error_type=type(exc).__name__, detail=str(exc)[:500], retryable=True)
+            raise
+        finally:
+            self.telemetry.emit(ev.SESSION_ENDED, session_id=session_id, outcome=outcome)
+            if self.active_session == session_id:
+                self.active_session = None
+
+
+def create_app(settings: Settings) -> FastAPI:
+    gateway = Gateway(settings)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await gateway.start()
+        yield
+        await gateway.stop()
+
+    app = FastAPI(title="Pip Voice Gateway", version=pip_gateway.__version__, lifespan=lifespan)
+    app.state.gateway = gateway
+    app.mount("/client", PipecatPrebuiltUI)
+
+    @app.get("/", include_in_schema=False)
+    async def root():
+        return RedirectResponse(url="/client/")
+
+    @app.get("/api/v1/health")
+    async def health():
+        return {
+            "ready": gateway.ready,
+            "telemetry_degraded": gateway.telemetry.degraded,
+            "adapter": gateway.adapter.name,
+            "call_active": gateway.active_session is not None,
+        }
+
+    @app.post("/start")
+    async def start(request: Request):
+        if not gateway.ready:
+            raise HTTPException(503, "Models are still loading. Try again in a few seconds.")
+        if gateway.active_session is not None:
+            raise HTTPException(409, "A call is already active. End it first.")
+        session_id = new_id()
+        gateway.pending.add(session_id)
+        return {"sessionId": session_id}
+
+    @app.api_route("/sessions/{session_id}/api/offer", methods=["POST", "PATCH"])
+    async def offer(session_id: str, request: Request, background_tasks: BackgroundTasks):
+        if session_id not in gateway.pending and session_id != gateway.active_session:
+            raise HTTPException(404, "Unknown session")
+        body = await request.json()
+        if request.method == "PATCH":
+            await gateway.webrtc.handle_patch_request(SmallWebRTCPatchRequest(
+                pc_id=body["pc_id"], candidates=[IceCandidate(**c) for c in body.get("candidates", [])]))
+            return {"status": "success"}
+
+        webrtc_request = SmallWebRTCRequest(sdp=body["sdp"], type=body["type"], pc_id=body.get("pc_id"),
+                                            restart_pc=body.get("restart_pc"))
+
+        async def on_connection(connection: SmallWebRTCConnection) -> None:
+            gateway.pending.discard(session_id)
+            background_tasks.add_task(gateway.run_call, connection, session_id)
+
+        return await gateway.webrtc.handle_web_request(request=webrtc_request,
+                                                       webrtc_connection_callback=on_connection)
+
+    return app
+
+
+def main() -> None:
+    settings = Settings.from_env()
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()
