@@ -22,7 +22,7 @@ A live call cannot flow like that. Toby's first real call on 12 Dec stalled in N
 
 Option 3, with these choices (Toby, 12 Dec 2026):
 
-- **Front model:** a fast cloud text model. Local Whisper and Piper stay. The model is picked on latency measured from the Mac mini (Phase 2b spike).
+- **Front model:** Claude Haiku 5.5 through OpenRouter (Toby, 12 Dec 2026), chosen on the Phase 2b spike (`docs/phase-2/front-model-spike.md`): 0.70 s median to first output from the host, 20/20 correct handoffs and 0/20 false ones, and it says a short bridging line when it hands off. Local Whisper and Piper stay. The OpenRouter key lives in `~/pvg/gateway.env` on the host.
 - **What it knows:** Pip's voice guide from `pip-config` (`core.md`, `registers/internal.md`), mounted read-only, plus the last few messages of the Nod chat, read once at call start through the existing read-only `GET /api/state`.
 - **It is Pip.** One name and one voice. It says "let me check", not "I'll ask Pip". The split shows only in the chat and telemetry.
 - **Handoff:** the front model has exactly one tool, `ask_pip(request)`. Anything about Toby's life, memory, calendar, email, messages, home, files, or any action or change goes to Nod. General conversation, clarifying questions and general knowledge stay with the front model.
