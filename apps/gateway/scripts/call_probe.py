@@ -39,6 +39,7 @@ FOLLOW_UP_WAIT_S = float(os.environ.get("PROBE_FOLLOW_UP_WAIT_S", "0"))  # then 
 # Barge-in: play this clip BARGE_AFTER_S after each reply starts, and time how long the reply takes to stop.
 BARGE_CLIP = os.environ.get("PROBE_BARGE_CLIP")
 BARGE_AFTER_S = float(os.environ.get("PROBE_BARGE_AFTER_S", "1.0"))
+TONE_WINDOW_S = 0.6
 SILENCE = np.zeros(SAMPLES, dtype=np.int16)
 
 
@@ -137,7 +138,8 @@ async def wait_for_follow_up(base: str) -> bool:
 async def barge_in(base, track, clip_end, speech_starts, levels) -> tuple[str, str]:
     """Wait for the reply to start, talk over it, and time how long it takes to stop."""
     deadline = time.monotonic() + TURN_WAIT_S
-    while not any(s > clip_end for s in speech_starts):
+    # Skip the got-it tone, which arrives about 0.3 s after the clip ends.
+    while not any(s > clip_end + TONE_WINDOW_S for s in speech_starts):
         if time.monotonic() > deadline:
             return "no reply to interrupt", "n/a"
         await asyncio.sleep(0.05)
@@ -210,12 +212,12 @@ async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
             break
         await track.play(load(path)).wait()
         end = track.clip_end
-        status = await wait_for_turn(base)
         if BARGE_CLIP:
             status, barge = await barge_in(base, track, end, speech_starts, levels)
             print(f"{path.name}: {status}; speech onset to reply audio stopping: {barge}", flush=True)
             await asyncio.sleep(PAUSE_S)
             continue
+        status = await wait_for_turn(base)
         if FOLLOW_UP_WAIT_S and status == "closed":
             follow_up = await wait_for_follow_up(base)
             status += "; follow-up turn" if follow_up else "; no follow-up"
