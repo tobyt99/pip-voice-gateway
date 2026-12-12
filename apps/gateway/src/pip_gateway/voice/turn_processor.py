@@ -6,6 +6,9 @@ into sentences for TTS, and emits the timing events in spec 8.3.
 
 Phase 1 handles one turn at a time. Speech that arrives while a turn is in
 progress is ignored and recorded; barge-in comes in Phase 2.
+
+Pip sometimes answers later, from a background task. Those follow-ups are
+spoken as their own turn as soon as no other turn is in progress.
 """
 
 import asyncio
@@ -37,6 +40,7 @@ from pip_gateway.adapters.base import (
     Completed,
     Deferred,
     Failed,
+    FollowUp,
     Progress,
     Running,
     Submitted,
@@ -112,6 +116,10 @@ class VoiceTurnProcessor(FrameProcessor):
         self._turn: Turn | None = None
         self._reply_task: asyncio.Task | None = None
         self._output_active = False
+        self._sent_messages: dict[str, int] = {}  # Nod message id -> monotonic ns when submitted
+        self._follow_ups: list[FollowUp] = []
+        self._follow_up_task: asyncio.Task | None = None
+        self._shutting_down = False
 
     @property
     def current_turn(self) -> Turn | None:
@@ -223,6 +231,7 @@ class VoiceTurnProcessor(FrameProcessor):
                     case Submitted():
                         self._emit(ev.NOD_REQUEST_SUBMITTED, nod_turn_id=event.assistant_turn_id,
                                    nod_message_id=event.assistant_message_id)
+                        self._watch_for_follow_ups(event.assistant_message_id)
                     case Running():
                         self._emit(ev.NOD_TURN_RUNNING)
                     case Progress():
@@ -259,6 +268,41 @@ class VoiceTurnProcessor(FrameProcessor):
             self._emit(ev.ERROR_OCCURRED, component="nod", error_type=type(exc).__name__,
                        detail=str(exc)[:500], retryable=False)
             await self._speak(turn, UNREACHABLE_NOTICE)
+        finally:
+            turn.reply_done = True
+            self._close_if_quiet(turn)
+
+    # Follow-ups
+
+    def _watch_for_follow_ups(self, message_id: str | None) -> None:
+        if message_id is None:
+            return
+        self._sent_messages[message_id] = time.monotonic_ns()
+        if self._follow_up_task is None:
+            self._follow_up_task = self.create_task(self._follow_up_loop(), name="follow-ups")
+
+    async def _follow_up_loop(self) -> None:
+        # The adapter reads the dict's keys as a live set of message ids.
+        async for follow_up in self._adapter.follow_ups(self._sent_messages.keys()):
+            self._follow_ups.append(follow_up)
+            await self._speak_follow_ups()
+
+    async def _speak_follow_ups(self) -> None:
+        if self._turn is not None or not self._follow_ups or self._shutting_down:
+            return
+        follow_up = self._follow_ups.pop(0)
+        turn = Turn(turn_id=new_id(), vad_started_ns=time.monotonic_ns(), state=TurnState.RESPONDING,
+                    outcome="follow_up")
+        self._turn = turn
+        sent_ns = self._sent_messages.get(follow_up.reply_to_message_id)
+        self._emit(ev.NOD_FOLLOW_UP, nod_message_id=follow_up.assistant_message_id,
+                   reply_to_message_id=follow_up.reply_to_message_id,
+                   since_submitted_us=int((time.monotonic_ns() - sent_ns) / 1e3) if sent_ns else None,
+                   char_count=len(follow_up.text))
+        try:
+            segmenter = SentenceSegmenter()
+            for sentence in [*segmenter.push(follow_up.text), *segmenter.flush()]:
+                await self._speak(turn, sentence)
         finally:
             turn.reply_done = True
             self._close_if_quiet(turn)
@@ -350,8 +394,13 @@ class VoiceTurnProcessor(FrameProcessor):
         for timer in turn.timers:
             if timer is not current:
                 timer.cancel()
+        if self._follow_ups and not self._shutting_down:
+            self.create_task(self._speak_follow_ups(), name="follow-up")
 
     async def _shutdown(self) -> None:
+        self._shutting_down = True
+        if self._follow_up_task is not None and not self._follow_up_task.done():
+            await self.cancel_task(self._follow_up_task)
         if self._reply_task is not None and not self._reply_task.done():
             await self.cancel_task(self._reply_task)
         if self._turn is not None:

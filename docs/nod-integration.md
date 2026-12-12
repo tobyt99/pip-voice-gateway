@@ -81,3 +81,13 @@ Not determined: which tool the first step called. `GET /api/turns/:id/trace` is 
 - The adapter must read `/api/state` for approvals and questions before each send (see above).
 - One SSE connection per gateway, filtered client-side by `threadId` and `turnId`.
 - The 900 ms coalescing wait and the tool-first behaviour dominate latency. The spec's 2 s target looks unreachable with Nod as configured; one sample, so Phase 1 must measure properly.
+
+## Background answers (Phase 1 latency run, 12 Dec 2026)
+
+Observed live with read-only `GET /api/state` (details in `docs/phase-1/latency-run.md`):
+
+- For calendar and email questions Pip replied in the user's own turn with a short "I'll check …" and started a separate turn with `source: "task"`.
+- The task's answer arrived 55 to 75 s after the question, as a new assistant message in the task turn. It carried `replyToMessageId` (the "I'll check" message) and a `replyTo` object whose `id` is the user message the gateway sent.
+- Once, Pip's user turn ended with no message at all, and the answer to that question came in a task turn's message linked the same way.
+
+Decision (Toby, 12 Dec 2026): speak these on the call. The adapter's `follow_ups()` watches for assistant messages whose `replyTo.id` is a message sent on the current call. The turn processor speaks each one as its own turn (outcome `follow_up`) as soon as no other turn is in progress. A pending approval in a follow-up is announced, not read out. Answers that arrive after the call has ended stay in the chat only.

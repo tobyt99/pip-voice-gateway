@@ -1,7 +1,7 @@
 """Deterministic stand-in for Nod, for tests and the first browser slice."""
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Set as AbstractSet
 from dataclasses import dataclass, field
 
 from pip_gateway.adapters.base import (
@@ -9,6 +9,7 @@ from pip_gateway.adapters.base import (
     Blocked,
     Completed,
     Failed,
+    FollowUp,
     ReplyEvent,
     Running,
     Submitted,
@@ -36,6 +37,8 @@ class MockAdapter:
     chunk_delay_s: float = 0.0
     approval_pending: bool = False
     fail_with: str | None = None
+    follow_up_reply: str | None = None  # spoken as a later background answer to every message
+    follow_up_delay_s: float = 0.0
 
     name: str = "mock"
     version: str = "1"
@@ -58,6 +61,18 @@ class MockAdapter:
 
     async def cancel(self, request_id: str) -> bool:
         return False
+
+    async def follow_ups(self, message_ids: AbstractSet[str]) -> AsyncIterator[FollowUp]:
+        if self.follow_up_reply is None:
+            await asyncio.Event().wait()  # never
+        done: set[str] = set()
+        while True:
+            for message_id in list(message_ids - done):
+                done.add(message_id)
+                await asyncio.sleep(self.follow_up_delay_s)
+                yield FollowUp(text=self.follow_up_reply, reply_to_message_id=message_id,
+                               assistant_message_id=new_id())
+            await asyncio.sleep(0.01)
 
     def reply_for(self, text: str) -> str:
         key = "".join(c for c in text.lower() if c.isalnum() or c.isspace()).strip()

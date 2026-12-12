@@ -172,3 +172,24 @@ async def test_holding_line_audio_does_not_count_as_the_replys_first_audio(telem
     proc.on_tts_stopped()  # holding line finished
     proc.on_tts_audio()  # the reply
     assert turn.first_audio
+
+
+async def test_a_background_answer_is_spoken_after_the_reply_as_its_own_turn(telemetry):
+    adapter = MockAdapter(replies={"whats on tomorrow": "I'll check your calendar."},
+                          follow_up_reply="Nothing tomorrow. Enjoy the day off.", follow_up_delay_s=0.2)
+    frames = utterance("What's on tomorrow?") + [SleepFrame(sleep=0.5)]
+    down, _ = await run_test(processor(adapter, telemetry), frames_to_send=frames)
+    assert spoken(down) == ["I'll check your calendar.", "Nothing tomorrow.", "Enjoy the day off."]
+    turns = await rows(telemetry, "SELECT outcome FROM turns ORDER BY started_at")
+    assert [t["outcome"] for t in turns] == ["completed", "follow_up"]
+    (event,) = await rows(telemetry, "SELECT attributes FROM events WHERE event_type = 'nod.follow_up'")
+    assert "Nothing" not in event["attributes"]
+
+
+async def test_a_background_answer_waits_for_the_turn_in_progress(telemetry):
+    adapter = MockAdapter(first_token_delay_s=0.3, follow_up_reply="Background answer.")
+    frames = utterance("hello")[:4] + [SleepFrame(sleep=0.6)]
+    down, _ = await run_test(processor(adapter, telemetry), frames_to_send=frames)
+    said = spoken(down)
+    # The follow-up is ready almost at once but is held until the reply has been spoken.
+    assert said[-1] == "Background answer." and len(said) > 1

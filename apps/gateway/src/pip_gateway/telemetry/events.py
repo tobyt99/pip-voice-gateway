@@ -23,6 +23,7 @@ NOD_REQUEST_BLOCKED = "nod.request.blocked"  # gateway: approval guard held the 
 NOD_TURN_RUNNING = "nod.turn.running"  # gateway: Nod left `queued`
 NOD_PROGRESS = "nod.progress"  # gateway: Nod `activity` item
 NOD_DEFERRED = "nod.response.deferred"  # gateway: stopped waiting; the reply will land in the chat
+NOD_FOLLOW_UP = "nod.follow_up"  # gateway: a background answer to an earlier message on this call
 HOLDING_SPOKEN = "holding.spoken"  # gateway: "still working" line spoken while waiting for Nod
 NOD_FIRST_TOKEN = "nod.response.first_token"
 NOD_COMPLETED = "nod.response.completed"

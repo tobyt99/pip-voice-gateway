@@ -9,7 +9,7 @@ import json
 import httpx
 import pytest
 
-from pip_gateway.adapters.base import Blocked, Completed, Deferred, Failed, Running, Submitted, TextDelta, UserMessage
+from pip_gateway.adapters.base import Blocked, Completed, Deferred, Failed, FollowUp, Running, Submitted, TextDelta, UserMessage
 from pip_gateway.adapters.nod import (
     APPROVAL_PENDING_NOTICE,
     APPROVAL_REQUESTED_NOTICE,
@@ -235,3 +235,35 @@ async def test_cancel_is_never_offered():
 ])
 def test_sse_lines(line, expected):
     assert parse_sse_line(line) == expected
+
+
+async def first_follow_up(adapter, ids):
+    gen = adapter.follow_ups(ids)
+    try:
+        return await asyncio.wait_for(anext(gen), timeout=0.5)
+    except TimeoutError:
+        return None
+    finally:
+        await gen.aclose()
+
+
+def background_answer(id_, text, reply_to, **extra):
+    return assistant(id_, text, turn=OTHER_TURN, created="2026-12-11T18:06:40.000Z",
+                     replyToMessageId="ack", replyTo={"id": reply_to, "role": "user", "text": "x"}, **extra)
+
+
+async def test_a_background_answer_to_one_of_our_messages_is_a_follow_up():
+    fake = FakeNod([state([user_msg(), assistant("ack", "I'll check."), background_answer("b1", "Nothing on.", MSG)])])
+    got = await first_follow_up(adapter_for(fake, follow_up_poll_s=0.01), {MSG})
+    assert got == FollowUp(text="Nothing on.", reply_to_message_id=MSG, assistant_message_id="b1")
+
+
+async def test_background_answers_to_other_messages_are_ignored():
+    fake = FakeNod([state([background_answer("b1", "Not yours.", "someone-else")])])
+    assert await first_follow_up(adapter_for(fake, follow_up_poll_s=0.01), {MSG}) is None
+
+
+async def test_a_background_approval_is_announced_not_read_out():
+    card = background_answer("b1", "Reply to Sam?", MSG, approval={"id": "p", "state": "pending"})
+    got = await first_follow_up(adapter_for(FakeNod([state([card])]), follow_up_poll_s=0.01), {MSG})
+    assert got.text == APPROVAL_REQUESTED_NOTICE

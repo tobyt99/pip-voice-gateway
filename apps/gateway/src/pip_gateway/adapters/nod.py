@@ -20,7 +20,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Set as AbstractSet
 from dataclasses import dataclass, field
 
 import httpx
@@ -31,6 +31,7 @@ from pip_gateway.adapters.base import (
     Completed,
     Deferred,
     Failed,
+    FollowUp,
     Progress,
     ReplyEvent,
     Running,
@@ -105,6 +106,7 @@ class NodAdapter:
         host_header: str,
         reply_timeout_s: float = 120.0,
         poll_interval_s: float = 2.0,
+        follow_up_poll_s: float = 10.0,
         http: httpx.AsyncClient | None = None,
         listen_events: bool = True,
     ) -> None:
@@ -115,6 +117,7 @@ class NodAdapter:
             self._http.headers.update(headers)
         self._reply_timeout_s = reply_timeout_s
         self._poll_interval_s = poll_interval_s
+        self._follow_up_poll_s = follow_up_poll_s
         self._listen_events = listen_events
         self._listeners: set[_Listener] = set()
         self._sse_task: asyncio.Task | None = None
@@ -268,6 +271,42 @@ class NodAdapter:
                 yield out
             if tracker.finished:
                 return
+
+
+    # Follow-ups
+
+    async def follow_ups(self, message_ids: AbstractSet[str]) -> AsyncIterator[FollowUp]:
+        # A background task's answer is a new assistant message whose `replyTo.id`
+        # is the user message it answers (observed live, docs/phase-1/latency-run.md).
+        listener = _Listener()
+        self._listeners.add(listener)
+        seen: set[str] = set()
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(listener.queue.get(), timeout=self._follow_up_poll_s)
+                except TimeoutError:
+                    event = {"type": "poll"}
+                if event.get("type") not in ("refresh", "poll") or not message_ids:
+                    continue
+                try:
+                    state = await self._get_state()
+                except NodError as exc:
+                    log.warning("nod state read failed: %s", exc)
+                    continue
+                for m in state.get("messages", []):
+                    reply_to = (m.get("replyTo") or {}).get("id")
+                    if m.get("role") != "assistant" or reply_to not in message_ids or m["id"] in seen:
+                        continue
+                    seen.add(m["id"])
+                    if (m.get("approval") or {}).get("state") == "pending":
+                        text = APPROVAL_REQUESTED_NOTICE
+                    else:
+                        text = m.get("text") or ""
+                    if text.strip():
+                        yield FollowUp(text=text, reply_to_message_id=reply_to, assistant_message_id=m["id"])
+        finally:
+            self._listeners.discard(listener)
 
 
 class _ReplyTracker:

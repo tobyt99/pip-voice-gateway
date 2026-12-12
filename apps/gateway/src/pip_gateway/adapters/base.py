@@ -6,7 +6,7 @@ sometimes all at once (ADR-001). `respond()` hides that: it yields
 terminal event (`Completed`, `Blocked`, `Deferred` or `Failed`).
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -89,6 +89,20 @@ class Failed:
     spoken_notice: str
 
 
+@dataclass(frozen=True)
+class FollowUp:
+    """A later reply to a message sent on this call, outside its own turn.
+
+    Pip answers calendar and email questions with "I'll check" and posts the
+    answer from a background task about a minute later (observed 12 Dec 2026,
+    docs/phase-1/latency-run.md).
+    """
+
+    text: str
+    reply_to_message_id: str
+    assistant_message_id: str
+
+
 ReplyEvent = Submitted | Running | Progress | TextDelta | Completed | Blocked | Deferred | Failed
 TERMINAL_EVENTS = (Completed, Blocked, Deferred, Failed)
 
@@ -109,6 +123,10 @@ class AssistantAdapter(Protocol):
         ...
 
     def respond(self, session_id: str, message: UserMessage) -> AsyncIterator[ReplyEvent]: ...
+
+    def follow_ups(self, message_ids: AbstractSet[str]) -> AsyncIterator[FollowUp]:
+        """Yield later replies to any of `message_ids`, a set the caller keeps adding to."""
+        ...
 
     async def cancel(self, request_id: str) -> bool:
         """Cancel one request. Returns False when that is not safely possible."""
