@@ -3,6 +3,8 @@ import sqlite3
 
 import pytest
 from pipecat.frames.frames import (
+    InterruptionFrame,
+    OutputAudioRawFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
@@ -35,8 +37,9 @@ def utterance(text, stop_secs=0.8):
 
 
 def processor(adapter, telemetry, **kwargs):
+    kwargs.setdefault("close_timeout_s", 0.05)
     return VoiceTurnProcessor(adapter=adapter, telemetry=telemetry, session_id="s1",
-                              configuration_id="sha256:test", close_timeout_s=0.05, **kwargs)
+                              configuration_id="sha256:test", **kwargs)
 
 
 async def rows(telemetry, sql):
@@ -193,3 +196,51 @@ async def test_a_background_answer_waits_for_the_turn_in_progress(telemetry):
     said = spoken(down)
     # The follow-up is ready almost at once but is held until the reply has been spoken.
     assert said[-1] == "Background answer." and len(said) > 1
+
+
+def follow_on(text, sleep=0.3):
+    """A second utterance sent while the first is still going."""
+    return [
+        VADUserStartedSpeakingFrame(start_secs=0.2),
+        VADUserStoppedSpeakingFrame(stop_secs=0.2),
+        TranscriptionFrame(text, "", "2026-12-12T00:00:00Z", finalized=True),
+        SleepFrame(sleep=sleep),
+    ]
+
+
+async def test_speaking_while_pip_talks_interrupts_it(telemetry):
+    adapter = MockAdapter(replies={"hello": "First sentence. Second sentence."})
+    frames = utterance("hello") + follow_on("stop", sleep=0.3)
+    # No TTS in this harness, so Pip's sentences stay queued (audible) until the backstop.
+    down, _ = await run_test(processor(adapter, telemetry, close_timeout_s=5), frames_to_send=frames)
+    assert any(isinstance(f, InterruptionFrame) for f in down)
+    assert [m.text for m in adapter.sent] == ["hello", "stop"]
+    turns = await rows(telemetry, "SELECT outcome, interruption_us FROM turns ORDER BY started_at")
+    # The second reply never finishes "playing" here (no TTS), so the call ends it as abandoned.
+    assert [t["outcome"] for t in turns] == ["interrupted", "abandoned"]
+    assert turns[0]["interruption_us"] is not None
+
+
+async def test_speaking_while_pip_thinks_sends_the_words_and_takes_over(telemetry):
+    adapter = MockAdapter(replies={"whats on tomorrow": "Old answer.", "actually thursday": "Thursday answer."},
+                          first_token_delay_s=0.4)
+    frames = utterance("What's on tomorrow?")[:4] + [SleepFrame(sleep=0.1)] + follow_on("Actually, Thursday.", 0.8)
+    down, _ = await run_test(processor(adapter, telemetry), frames_to_send=frames)
+    assert [m.text for m in adapter.sent] == ["What's on tomorrow?", "Actually, Thursday."]
+    assert spoken(down) == ["Thursday answer."]  # the superseded reply stays in the chat
+    assert not any(isinstance(f, InterruptionFrame) for f in down)
+    turns = await rows(telemetry, "SELECT outcome FROM turns ORDER BY started_at")
+    assert [t["outcome"] for t in turns] == ["superseded", "completed"]
+
+
+async def test_the_got_it_tone_plays_when_the_turn_ends(telemetry):
+    adapter = MockAdapter()
+    down, _ = await run_test(processor(adapter, telemetry, got_it_cue=True), frames_to_send=utterance("hello"))
+    tones = [f for f in down if type(f) is OutputAudioRawFrame]
+    assert len(tones) == 1 and tones[0].sample_rate == 16000
+    assert len(await rows(telemetry, "SELECT 1 FROM events WHERE event_type = 'audio.cue.played'")) == 1
+
+
+async def test_no_tone_unless_asked(telemetry):
+    down, _ = await run_test(processor(MockAdapter(), telemetry), frames_to_send=utterance("hello"))
+    assert not [f for f in down if type(f) is OutputAudioRawFrame]

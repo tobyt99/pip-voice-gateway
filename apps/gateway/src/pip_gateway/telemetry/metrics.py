@@ -19,6 +19,8 @@ METHODS = {
     "nod_total_us": "server monotonic: nod.request.started to reply complete",
     "tts_ttfa_us": "server monotonic: first tts.started to first synthesised audio frame",
     "e2e_us": "server: estimated speech end to first synthesised audio frame; excludes network and browser playback",
+    "interruption_us": "server: estimated start of the user's speech to the interruption reaching the output; "
+                       "excludes network and browser playback",
 }
 
 
@@ -69,6 +71,7 @@ def derive(turn_events: Iterable[ev.Event]) -> TurnMetrics:
         "tts_ttfa_us": span(ev.TTS_STARTED, ev.TTS_FIRST_AUDIO),
         "e2e_us": since_speech_end(ev.TTS_FIRST_AUDIO),
         "stt_rtf": None,
+        "interruption_us": span(ev.INTERRUPTION_DETECTED, ev.INTERRUPTION_COMPLETED),
     }
     if values["stt_us"] is not None and ev.STT_COMPLETED in first:
         audio_us = first[ev.STT_COMPLETED].attributes.get("audio_us")

@@ -49,7 +49,8 @@ MIGRATIONS: list[str] = [
         request_id TEXT,
         started_at TEXT NOT NULL,
         closed_at TEXT NOT NULL,
-        outcome TEXT NOT NULL,             -- completed | blocked | failed | empty | abandoned
+        outcome TEXT NOT NULL,             -- completed | blocked | failed | empty | abandoned | deferred
+                                           -- | follow_up | interrupted | superseded
         nod_turn_id TEXT,
         nod_message_id TEXT,
         streamed INTEGER,
@@ -92,6 +93,10 @@ MIGRATIONS: list[str] = [
         attributes TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX system_samples_occurred_at ON system_samples(occurred_at);
+    """,
+    # 2: Phase 2, interruption timing.
+    """
+    ALTER TABLE turns ADD COLUMN interruption_us INTEGER;
     """,
 ]
 

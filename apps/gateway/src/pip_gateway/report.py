@@ -10,7 +10,7 @@ import sqlite3
 import sys
 
 COLUMNS = ["outcome", "speech_us", "endpointing_us", "stt_us", "stt_rtf", "nod_submit_us", "nod_queue_us",
-           "nod_ttft_us", "nod_total_us", "tts_ttfa_us", "e2e_us", "streamed", "tool_steps"]
+           "nod_ttft_us", "nod_total_us", "tts_ttfa_us", "e2e_us", "interruption_us", "streamed", "tool_steps"]
 
 
 def fmt(column: str, value, status: str | None) -> str:

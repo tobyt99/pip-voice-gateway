@@ -44,6 +44,11 @@ class Settings:
     piper_voice: str = "en_GB-alba-medium"
     kokoro_voice: str = "bf_emma"
     vad: VadSettings = field(default_factory=VadSettings)
+    # "smart": Silero pauses after 0.2 s and the smart-turn model decides; "vad": a fixed silence (vad.stop_secs).
+    turn_detection: Literal["smart", "vad"] = "smart"
+    smart_turn_vad_stop_secs: float = 0.2
+    smart_turn_max_silence_secs: float = 1.5  # end the turn after this much silence whatever the model says
+    got_it_cue: bool = True
     git_commit: str = "unknown"
 
     @classmethod
@@ -71,8 +76,18 @@ class Settings:
                 stop_secs=float(_env("VAD_STOP_SECS", str(VadSettings.stop_secs))),
                 min_volume=float(_env("VAD_MIN_VOLUME", str(VadSettings.min_volume))),
             ),
+            turn_detection=_env("TURN_DETECTION", cls.turn_detection),  # type: ignore[arg-type]
+            smart_turn_vad_stop_secs=float(_env("SMART_TURN_VAD_STOP_SECS", str(cls.smart_turn_vad_stop_secs))),
+            smart_turn_max_silence_secs=float(_env("SMART_TURN_MAX_SILENCE_SECS",
+                                                   str(cls.smart_turn_max_silence_secs))),
+            got_it_cue=_env("GOT_IT_CUE", "1" if cls.got_it_cue else "0") not in ("0", "false", "no"),
             git_commit=_env("GIT_COMMIT", "unknown"),
         )
+
+    @property
+    def vad_stop_secs(self) -> float:
+        """The silence after which Silero reports a pause."""
+        return self.smart_turn_vad_stop_secs if self.turn_detection == "smart" else self.vad.stop_secs
 
     def snapshot(self, *, transport: str, adapter_name: str, adapter_version: str, nod_streaming: bool) -> dict:
         """Configuration snapshot (spec 8.5). Hashed into `configuration_id`."""
@@ -82,7 +97,10 @@ class Settings:
             "pipecat_version": _package_version("pipecat-ai"),
             "transport": transport,
             "vad_provider": "silero",
-            "vad_parameters": asdict(self.vad),
+            "vad_parameters": {**asdict(self.vad), "stop_secs": self.vad_stop_secs},
+            "turn_detection": self.turn_detection,
+            "smart_turn_max_silence_secs": self.smart_turn_max_silence_secs if self.turn_detection == "smart" else None,
+            "got_it_cue": self.got_it_cue,
             "stt_provider": "faster-whisper",
             "stt_model": self.stt_model,
             "stt_quantisation": self.stt_compute_type,

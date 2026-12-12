@@ -42,7 +42,7 @@ from pip_gateway.ids import new_id
 from pip_gateway.telemetry import events as ev
 from pip_gateway.telemetry import retention, schema
 from pip_gateway.telemetry.store import Telemetry
-from pip_gateway.voice.services import load_whisper, make_stt, make_tts, make_vad
+from pip_gateway.voice.services import load_whisper, make_stt, make_tts, make_turn_gate, make_vad
 from pip_gateway.voice.turn_processor import TtsAudioObserver, VoiceTurnProcessor
 
 log = logging.getLogger(__name__)
@@ -113,10 +113,11 @@ class Gateway:
         )
         tts = make_tts(settings)
         turns = VoiceTurnProcessor(adapter=self.adapter, telemetry=self.telemetry, session_id=session_id,
-                                   configuration_id=config_id)
+                                   configuration_id=config_id, got_it_cue=settings.got_it_cue)
         self.turns = turns
-        pipeline = Pipeline([transport.input(), make_vad(settings), make_stt(settings), turns, tts,
-                             transport.output()])
+        gate = make_turn_gate(settings)
+        pipeline = Pipeline([transport.input(), make_vad(settings), *([gate] if gate else []), make_stt(settings),
+                             turns, tts, transport.output()])
         worker = PipelineWorker(
             pipeline,
             params=PipelineParams(enable_metrics=True),

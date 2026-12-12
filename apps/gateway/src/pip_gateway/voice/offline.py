@@ -33,7 +33,7 @@ from pip_gateway.config import Settings
 from pip_gateway.ids import new_id
 from pip_gateway.telemetry import events as ev
 from pip_gateway.telemetry.store import Telemetry
-from pip_gateway.voice.services import make_stt, make_tts, make_vad
+from pip_gateway.voice.services import make_stt, make_tts, make_turn_gate, make_vad
 from pip_gateway.voice.turn_processor import TtsAudioObserver, VoiceTurnProcessor
 
 SAMPLE_RATE = 16_000
@@ -118,7 +118,9 @@ async def run(out_dir: Path, clips: list[Path], settings: Settings) -> str:
     tts = make_tts(settings)
     turns = VoiceTurnProcessor(adapter=adapter, telemetry=telemetry, session_id=session_id,
                                configuration_id=config_id)
-    pipeline = Pipeline([make_vad(settings), make_stt(settings), turns, tts, OfflineAudioSink(out_dir)])
+    gate = make_turn_gate(settings)
+    pipeline = Pipeline([make_vad(settings), *([gate] if gate else []), make_stt(settings), turns, tts,
+                         OfflineAudioSink(out_dir)])
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(audio_in_sample_rate=SAMPLE_RATE, enable_metrics=True),

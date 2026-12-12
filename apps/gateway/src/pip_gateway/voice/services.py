@@ -7,6 +7,8 @@ is ready as soon as it connects (spec 15: models preloaded).
 from pathlib import Path
 
 from faster_whisper import WhisperModel
+from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.processors.audio.vad_processor import VADProcessor
@@ -16,6 +18,7 @@ from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.transcriptions.language import Language
 
 from pip_gateway.config import Settings
+from pip_gateway.voice.turn_gate import SmartTurnGate
 
 _whisper_models: dict[tuple, WhisperModel] = {}
 
@@ -57,10 +60,21 @@ def make_vad(settings: Settings) -> VADProcessor:
     params = VADParams(
         confidence=settings.vad.confidence,
         start_secs=settings.vad.start_secs,
-        stop_secs=settings.vad.stop_secs,
+        stop_secs=settings.vad_stop_secs,
         min_volume=settings.vad.min_volume,
     )
     return VADProcessor(vad_analyzer=SileroVADAnalyzer(sample_rate=16000, params=params))
+
+
+def make_turn_gate(settings: Settings) -> SmartTurnGate | None:
+    if settings.turn_detection != "smart":
+        return None
+    analyzer = LocalSmartTurnAnalyzerV3(
+        cpu_count=1,
+        sample_rate=16000,
+        params=SmartTurnParams(stop_secs=settings.smart_turn_max_silence_secs),
+    )
+    return SmartTurnGate(analyzer)
 
 
 def make_stt(settings: Settings) -> WhisperSTTService:

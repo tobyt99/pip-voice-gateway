@@ -217,13 +217,13 @@ class Telemetry:
             "INSERT OR REPLACE INTO turns (id, session_id, configuration_id, request_id, started_at, closed_at,"
             " outcome, nod_turn_id, nod_message_id, streamed, delta_count, tool_steps, speech_us, endpointing_us,"
             " stt_us, stt_rtf, nod_submit_us, nod_queue_us, nod_ttft_us, nod_total_us, tts_ttfa_us, e2e_us,"
-            " metric_status, measurement)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " interruption_us, metric_status, measurement)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (closing.turn_id, closing.session_id, closing.configuration_id, request_id, started.occurred_at,
              closing.occurred_at, m.outcome, m.nod_turn_id, m.nod_message_id, _bool_or_none(m.streamed),
              m.delta_count, m.tool_steps, v["speech_us"], v["endpointing_us"], v["stt_us"], v["stt_rtf"],
              v["nod_submit_us"], v["nod_queue_us"], v["nod_ttft_us"], v["nod_total_us"], v["tts_ttfa_us"],
-             v["e2e_us"], json.dumps(m.status), json.dumps(metrics.METHODS)),
+             v["e2e_us"], v["interruption_us"], json.dumps(m.status), json.dumps(metrics.METHODS)),
         )
 
 

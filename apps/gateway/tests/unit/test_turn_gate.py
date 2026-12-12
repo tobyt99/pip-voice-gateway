@@ -1,0 +1,67 @@
+from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, EndOfTurnState
+from pipecat.frames.frames import InputAudioRawFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+from pipecat.tests.utils import SleepFrame, run_test
+
+from pip_gateway.voice.turn_gate import SmartTurnGate, TurnDecisionFrame
+
+
+class ScriptedAnalyzer(BaseTurnAnalyzer):
+    """Answers each end-of-turn question from a script; can end a turn on silence."""
+
+    def __init__(self, verdicts, silence_after_frames=None):
+        super().__init__(sample_rate=16000)
+        self.verdicts = list(verdicts)
+        self.silence_after_frames = silence_after_frames
+        self.quiet_frames = 0
+
+    @property
+    def speech_triggered(self):
+        return True
+
+    @property
+    def params(self):
+        return None
+
+    def append_audio(self, buffer, is_speech):
+        self.quiet_frames = 0 if is_speech else self.quiet_frames + 1
+        if self.silence_after_frames and self.quiet_frames >= self.silence_after_frames:
+            return EndOfTurnState.COMPLETE
+        return EndOfTurnState.INCOMPLETE
+
+    async def analyze_end_of_turn(self):
+        return self.verdicts.pop(0), None
+
+    def update_vad_start_secs(self, vad_start_secs):
+        pass
+
+    def clear(self):
+        self.quiet_frames = 0
+
+
+def audio(n):
+    return [InputAudioRawFrame(audio=b"\0\0" * 320, sample_rate=16000, num_channels=1) for _ in range(n)]
+
+
+def kinds(frames):
+    return [type(f).__name__ for f in frames if not isinstance(f, InputAudioRawFrame)]
+
+
+async def test_a_pause_the_model_calls_unfinished_does_not_end_the_turn():
+    gate = SmartTurnGate(ScriptedAnalyzer([EndOfTurnState.INCOMPLETE, EndOfTurnState.COMPLETE]))
+    frames = [VADUserStartedSpeakingFrame(), *audio(3), VADUserStoppedSpeakingFrame(stop_secs=0.2), *audio(3),
+              VADUserStartedSpeakingFrame(), *audio(3), VADUserStoppedSpeakingFrame(stop_secs=0.2), SleepFrame(0.05)]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    assert kinds(down) == ["VADUserStartedSpeakingFrame", "TurnDecisionFrame", "VADUserStoppedSpeakingFrame"]
+    decision = next(f for f in down if isinstance(f, TurnDecisionFrame))
+    assert decision.method == "model" and decision.incomplete_verdicts == 1
+    stop = next(f for f in down if isinstance(f, VADUserStoppedSpeakingFrame))
+    assert stop.stop_secs >= 0.2  # the silence really waited, for the speech-end estimate
+
+
+async def test_silence_ends_the_turn_when_the_model_keeps_waiting():
+    gate = SmartTurnGate(ScriptedAnalyzer([EndOfTurnState.INCOMPLETE], silence_after_frames=5))
+    frames = [VADUserStartedSpeakingFrame(), *audio(3), VADUserStoppedSpeakingFrame(stop_secs=0.2), *audio(6),
+              SleepFrame(0.05)]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    assert kinds(down) == ["VADUserStartedSpeakingFrame", "TurnDecisionFrame", "VADUserStoppedSpeakingFrame"]
+    assert next(f for f in down if isinstance(f, TurnDecisionFrame)).method == "silence"

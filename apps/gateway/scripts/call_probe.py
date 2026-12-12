@@ -36,6 +36,9 @@ REPLY_RMS = 300  # int16 RMS above which received audio counts as speech
 PAUSE_S = float(os.environ.get("PROBE_PAUSE_S", "2"))  # quiet after a turn closes, before the next clip
 TURN_WAIT_S = float(os.environ.get("PROBE_TURN_WAIT_S", "150"))  # give up waiting for a turn to close
 FOLLOW_UP_WAIT_S = float(os.environ.get("PROBE_FOLLOW_UP_WAIT_S", "0"))  # then wait this long for a follow-up turn
+# Barge-in: play this clip BARGE_AFTER_S after each reply starts, and time how long the reply takes to stop.
+BARGE_CLIP = os.environ.get("PROBE_BARGE_CLIP")
+BARGE_AFTER_S = float(os.environ.get("PROBE_BARGE_AFTER_S", "1.0"))
 SILENCE = np.zeros(SAMPLES, dtype=np.int16)
 
 
@@ -79,6 +82,12 @@ class ClipTrack(MediaStreamTrack):
         frame.time_base = fractions.Fraction(1, RATE)
         self.sent += SAMPLES
         return frame
+
+
+def speech_onset_s(pcm: np.ndarray, threshold: int = 500) -> float:
+    """Seconds of leading near-silence in a clip."""
+    loud = np.flatnonzero(np.abs(pcm) > threshold)
+    return loud[0] / RATE if len(loud) else 0.0
 
 
 def load(path: Path) -> np.ndarray:
@@ -125,6 +134,27 @@ async def wait_for_follow_up(base: str) -> bool:
     return False
 
 
+async def barge_in(base, track, clip_end, speech_starts, levels) -> tuple[str, str]:
+    """Wait for the reply to start, talk over it, and time how long it takes to stop."""
+    deadline = time.monotonic() + TURN_WAIT_S
+    while not any(s > clip_end for s in speech_starts):
+        if time.monotonic() > deadline:
+            return "no reply to interrupt", "n/a"
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(BARGE_AFTER_S)
+    barge = load(Path(BARGE_CLIP))
+    played = time.monotonic()
+    await track.play(barge).wait()
+    onset = played + speech_onset_s(barge)
+    await wait_for_turn(base)  # the barge-in turn itself
+    # The reply has stopped at the first run of 10 quiet frames (200 ms) after the onset.
+    after = [(t, rms) for t, rms in levels if t >= onset]
+    for i in range(len(after) - 9):
+        if all(rms <= REPLY_RMS for _, rms in after[i:i + 10]):
+            return "interrupted", f"{after[i][0] - onset:.2f} s"
+    return "reply never went quiet", "n/a"
+
+
 async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     track = ClipTrack()
@@ -133,6 +163,7 @@ async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
     received = bytearray()
     received_rate = 48_000
     speech_starts: list[float] = []
+    levels: list[tuple[float, float]] = []  # (arrival time, RMS) of every received frame
     in_speech = False
     quiet_frames = 0
     done = asyncio.Event()
@@ -152,6 +183,7 @@ async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
                 received_rate = frame.sample_rate
                 received.extend(pcm.tobytes())
                 rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2))) if len(pcm) else 0.0
+                levels.append((time.monotonic(), rms))
                 if rms > REPLY_RMS:
                     quiet_frames = 0
                     if not in_speech:
@@ -179,6 +211,11 @@ async def main(base: str, out_dir: Path, clip_paths: list[Path]) -> None:
         await track.play(load(path)).wait()
         end = track.clip_end
         status = await wait_for_turn(base)
+        if BARGE_CLIP:
+            status, barge = await barge_in(base, track, end, speech_starts, levels)
+            print(f"{path.name}: {status}; speech onset to reply audio stopping: {barge}", flush=True)
+            await asyncio.sleep(PAUSE_S)
+            continue
         if FOLLOW_UP_WAIT_S and status == "closed":
             follow_up = await wait_for_follow_up(base)
             status += "; follow-up turn" if follow_up else "; no follow-up"
