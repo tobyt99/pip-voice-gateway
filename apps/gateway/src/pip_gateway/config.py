@@ -36,6 +36,9 @@ class Settings:
     nod_url: str = "http://127.0.0.1:4310"
     nod_host_header: str = ""  # must match the host in Nod's NOD_PUBLIC_URL (Nod access.ts:39-61)
     nod_reply_timeout_s: float = 120.0
+    # "cohere": Cohere Transcribe 2 Nano on the CPU (default); "whisper": faster-whisper.
+    stt_engine: Literal["cohere", "whisper"] = "cohere"
+    cohere_stt_model: str = "CohereLabs/cohere-transcribe-2.0-nano"
     stt_model: str = "base.en"  # English-only: same speed as base, better in noise (docs/phase-2/stt-accuracy.md)
     stt_compute_type: str = "int8"
     stt_threads: int = 4
@@ -71,6 +74,8 @@ class Settings:
             nod_url=_env("NOD_URL", cls.nod_url),
             nod_host_header=_env("NOD_HOST", cls.nod_host_header),
             nod_reply_timeout_s=float(_env("NOD_REPLY_TIMEOUT_S", str(cls.nod_reply_timeout_s))),
+            stt_engine=_env("STT_ENGINE", cls.stt_engine),  # type: ignore[arg-type]
+            cohere_stt_model=_env("COHERE_STT_MODEL", cls.cohere_stt_model),
             stt_model=_env("STT_MODEL", cls.stt_model),
             stt_compute_type=_env("STT_COMPUTE_TYPE", cls.stt_compute_type),
             stt_threads=int(_env("STT_THREADS", str(cls.stt_threads))),
@@ -119,9 +124,9 @@ class Settings:
             "smart_turn_max_silence_secs": self.smart_turn_max_silence_secs if self.turn_detection == "smart" else None,
             "got_it_cue": self.got_it_cue,
             "front_model": self.front_model if self.front_active else None,
-            "stt_provider": "faster-whisper",
-            "stt_model": self.stt_model,
-            "stt_quantisation": self.stt_compute_type,
+            "stt_provider": "cohere-transcribe" if self.stt_engine == "cohere" else "faster-whisper",
+            "stt_model": self.cohere_stt_model if self.stt_engine == "cohere" else self.stt_model,
+            "stt_quantisation": "float32" if self.stt_engine == "cohere" else self.stt_compute_type,
             "stt_thread_count": self.stt_threads,
             "stt_beam_size": self.stt_beam_size,
             "stt_hotwords": bool(self.stt_hotwords),

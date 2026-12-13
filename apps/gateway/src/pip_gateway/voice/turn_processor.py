@@ -292,7 +292,7 @@ class VoiceTurnProcessor(FrameProcessor):
 
     def _on_metrics(self, frame: MetricsFrame) -> None:
         for data in frame.data:
-            if isinstance(data, ProcessingMetricsData) and "Whisper" in data.processor:
+            if isinstance(data, ProcessingMetricsData) and "STTService" in data.processor:
                 self._emit(self._listening, ev.STT_PROCESSING, processing_us=int(data.value * 1e6),
                            processor=data.processor)
 

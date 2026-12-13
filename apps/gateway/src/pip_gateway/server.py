@@ -15,10 +15,12 @@ Usage: python -m pip_gateway.server
 import asyncio
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
+from loguru import logger as loguru_logger
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -48,7 +50,7 @@ from pip_gateway.ids import new_id
 from pip_gateway.telemetry import events as ev
 from pip_gateway.telemetry import retention, schema
 from pip_gateway.telemetry.store import Telemetry
-from pip_gateway.voice.services import load_whisper, make_stt, make_tts, make_turn_gate, make_vad
+from pip_gateway.voice.services import load_stt, make_stt, make_tts, make_turn_gate, make_vad
 from pip_gateway.voice.turn_processor import TtsAudioObserver, VoiceTurnProcessor
 
 log = logging.getLogger(__name__)
@@ -89,7 +91,7 @@ class Gateway:
         await asyncio.to_thread(self._prune)
         await self.adapter.connect()
         # Spec 15: models load before the gateway reports ready.
-        await asyncio.to_thread(load_whisper, self.settings)
+        await asyncio.to_thread(load_stt, self.settings)
         await asyncio.to_thread(make_tts, self.settings)
         self.ready = True
 
@@ -265,6 +267,10 @@ def create_app(settings: Settings) -> FastAPI:
 def main() -> None:
     settings = Settings.from_env()
     logging.basicConfig(level=logging.INFO)
+    # Pipecat logs through loguru at DEBUG by default, including every transcript.
+    # The gateway stores no words (ADR-004), so keep its logs at INFO.
+    loguru_logger.remove()
+    loguru_logger.add(sys.stderr, level="INFO")
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info")
 
 

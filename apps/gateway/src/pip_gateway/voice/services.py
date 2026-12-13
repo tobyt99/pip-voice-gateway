@@ -13,11 +13,13 @@ from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.services.piper.tts import PiperTTSService
+from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.services.tts_service import TTSService
 from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.transcriptions.language import Language
 
 from pip_gateway.config import Settings
+from pip_gateway.voice.cohere_stt import CohereSTTService, load_cohere
 from pip_gateway.voice.turn_gate import SmartTurnGate
 
 _whisper_models: dict[tuple, WhisperModel] = {}
@@ -78,7 +80,17 @@ def make_turn_gate(settings: Settings) -> SmartTurnGate | None:
     return SmartTurnGate(analyzer)
 
 
-def make_stt(settings: Settings) -> WhisperSTTService:
+def load_stt(settings: Settings) -> None:
+    """Load the speech-to-text model before the gateway reports ready (spec 15)."""
+    if settings.stt_engine == "cohere":
+        load_cohere(settings.cohere_stt_model, settings.stt_threads)
+    else:
+        load_whisper(settings)
+
+
+def make_stt(settings: Settings) -> SegmentedSTTService:
+    if settings.stt_engine == "cohere":
+        return CohereSTTService(model_id=settings.cohere_stt_model, threads=settings.stt_threads)
     return ThreadedWhisperSTTService(settings_=settings)
 
 
