@@ -48,7 +48,8 @@ class ThreadedWhisperSTTService(WhisperSTTService):
         super().__init__(
             device="cpu",
             compute_type=settings_.stt_compute_type,
-            settings=WhisperSTTService.Settings(model=settings_.stt_model, language=Language.EN),
+            settings=WhisperSTTService.Settings(model=settings_.stt_model, language=Language.EN,
+                                                hotwords=settings_.stt_hotwords or None),
             **kwargs,
         )
 

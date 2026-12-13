@@ -36,10 +36,12 @@ class Settings:
     nod_url: str = "http://127.0.0.1:4310"
     nod_host_header: str = ""  # must match the host in Nod's NOD_PUBLIC_URL (Nod access.ts:39-61)
     nod_reply_timeout_s: float = 120.0
-    stt_model: str = "base"
+    stt_model: str = "base.en"  # English-only: same speed as base, better in noise (docs/phase-2/stt-accuracy.md)
     stt_compute_type: str = "int8"
     stt_threads: int = 4
-    stt_beam_size: int = 1
+    # Recorded, not settable: Pipecat 1.18 calls transcribe() without beam_size, so faster-whisper uses 5.
+    stt_beam_size: int = 5
+    stt_hotwords: str = ""  # names and words to bias Whisper towards, space separated
     tts_engine: Literal["piper", "kokoro"] = "piper"
     piper_voice: str = "en_GB-alba-medium"
     kokoro_voice: str = "bf_emma"
@@ -72,7 +74,7 @@ class Settings:
             stt_model=_env("STT_MODEL", cls.stt_model),
             stt_compute_type=_env("STT_COMPUTE_TYPE", cls.stt_compute_type),
             stt_threads=int(_env("STT_THREADS", str(cls.stt_threads))),
-            stt_beam_size=int(_env("STT_BEAM_SIZE", str(cls.stt_beam_size))),
+            stt_hotwords=_env("STT_HOTWORDS", cls.stt_hotwords),
             tts_engine=_env("TTS_ENGINE", cls.tts_engine),  # type: ignore[arg-type]
             piper_voice=_env("PIPER_VOICE", cls.piper_voice),
             kokoro_voice=_env("KOKORO_VOICE", cls.kokoro_voice),
@@ -122,6 +124,7 @@ class Settings:
             "stt_quantisation": self.stt_compute_type,
             "stt_thread_count": self.stt_threads,
             "stt_beam_size": self.stt_beam_size,
+            "stt_hotwords": bool(self.stt_hotwords),
             "tts_provider": self.tts_engine,
             "tts_voice": self.piper_voice if self.tts_engine == "piper" else self.kokoro_voice,
             "nod_adapter": adapter_name,
