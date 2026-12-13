@@ -13,7 +13,8 @@ def main() -> None:
     settings = Settings.from_env()
     start = time.monotonic()
     load_stt(settings)
-    print(f"whisper {settings.stt_model} ready in {time.monotonic() - start:.1f} s")
+    stt = settings.cohere_stt_model if settings.stt_engine == "cohere" else f"whisper {settings.stt_model}"
+    print(f"{stt} ready in {time.monotonic() - start:.1f} s")
     start = time.monotonic()
     make_tts(settings)
     voice = settings.piper_voice if settings.tts_engine == "piper" else settings.kokoro_voice
