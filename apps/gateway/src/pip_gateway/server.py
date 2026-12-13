@@ -13,6 +13,7 @@ Usage: python -m pip_gateway.server
 """
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -213,6 +214,32 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/sw.js", include_in_schema=False)
     async def service_worker():
         return FileResponse(WEB / "sw.js", media_type="text/javascript", headers=NO_CACHE)
+
+    voices_dir = Path(settings.db_path).parent / "voices"
+
+    def voice_index() -> dict:
+        try:
+            index = json.loads((voices_dir / "index.json").read_text())
+        except (OSError, ValueError):
+            raise HTTPException(404, "No voice samples yet")
+        current = settings.piper_voice if settings.tts_engine == "piper" else settings.kokoro_voice
+        for v in index.get("voices", []):
+            v["current"] = v.get("voice") == current and not v.get("speaker")
+        return index
+
+    @app.get("/voices", include_in_schema=False)
+    async def voices_page():
+        return FileResponse(WEB / "voices.html", headers=NO_CACHE)
+
+    @app.get("/api/v1/voices")
+    async def voices():
+        return voice_index()
+
+    @app.get("/voices/audio/{name}", include_in_schema=False)
+    async def voice_audio(name: str):
+        if name not in {v["file"] for v in voice_index().get("voices", [])}:
+            raise HTTPException(404, "Unknown sample")
+        return FileResponse(voices_dir / name, media_type="audio/wav")
 
     @app.get("/api/v1/client-config")
     async def client_config():

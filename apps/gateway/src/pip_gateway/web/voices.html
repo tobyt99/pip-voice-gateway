@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pip voices</title>
+  <link rel="icon" href="static/icon-192.png">
+  <link rel="stylesheet" href="static/app.css">
+  <style>
+    body { display: block; }
+    main.voices { display: block; max-width: 760px; }
+    h1 { font-size: 22px; margin: 18px 0 4px; }
+    h2 { font-size: 17px; margin: 26px 0 8px; }
+    .intro { color: var(--muted); margin: 0 0 6px; }
+    .sample { font-style: italic; color: var(--muted); margin: 0 0 14px; }
+    .list { display: grid; gap: 6px; }
+    .row {
+      display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 10px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+    }
+    .row.current { border-color: var(--accent); }
+    .row button { min-height: 36px; padding: 6px 0; border-radius: 8px; font-size: 15px; }
+    .name { font-weight: 600; overflow-wrap: anywhere; }
+    .meta { color: var(--muted); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+    .tag { font-size: 11px; color: var(--accent); margin-left: 6px; }
+  </style>
+</head>
+<body>
+  <main class="voices">
+    <h1>Pip's voice</h1>
+    <p class="intro">Every free English voice, reading the same lines on the Mac mini. "Starts in" is how long the
+      first sentence took to make; under 0.3 s feels instant.</p>
+    <p class="sample" id="text"></p>
+    <div id="groups"><p class="intro">Loading…</p></div>
+  </main>
+  <script>
+    const GROUPS = [
+      ["British, Piper", (v) => v.engine === "piper" && v.voice.startsWith("en_GB")],
+      ["British, Kokoro", (v) => v.engine === "kokoro" && v.voice.startsWith("b")],
+      ["American, Piper", (v) => v.engine === "piper" && v.voice.startsWith("en_US")],
+      ["American, Kokoro", (v) => v.engine === "kokoro" && v.voice.startsWith("a")],
+    ];
+    const player = new Audio();
+    let playing = null;
+
+    function play(button, file) {
+      if (playing === button) { player.pause(); button.textContent = "▶"; playing = null; return; }
+      if (playing) playing.textContent = "▶";
+      player.src = "voices/audio/" + encodeURIComponent(file);
+      player.play();
+      button.textContent = "■";
+      playing = button;
+    }
+    player.addEventListener("ended", () => { if (playing) playing.textContent = "▶"; playing = null; });
+
+    function label(v) {
+      if (v.engine === "kokoro") {
+        const kind = { f: "woman", m: "man" }[v.voice[1]] || "";
+        return `${v.voice.slice(3)} (Kokoro, ${kind})`;
+      }
+      const [, name, quality] = v.voice.match(/^en_[A-Z]{2}-(.+)-([a-z]+)$/) || [, v.voice, ""];
+      return name.replaceAll("_", " ") + (v.speaker !== null ? `, speaker ${v.speaker}` : "") + ` (${quality})`;
+    }
+
+    fetch("api/v1/voices").then((r) => r.json()).then((index) => {
+      document.getElementById("text").textContent = `“${index.text}”`;
+      const groups = document.getElementById("groups");
+      groups.textContent = "";
+      for (const [title, match] of GROUPS) {
+        const voices = index.voices.filter(match);
+        if (!voices.length) continue;
+        const h = document.createElement("h2");
+        h.textContent = `${title} (${voices.length})`;
+        const list = document.createElement("div");
+        list.className = "list";
+        for (const v of voices) {
+          const row = document.createElement("div");
+          row.className = "row" + (v.current ? " current" : "");
+          const button = document.createElement("button");
+          button.textContent = "▶";
+          button.setAttribute("aria-label", "Play " + label(v));
+          button.addEventListener("click", () => play(button, v.file));
+          const name = document.createElement("div");
+          name.className = "name";
+          name.textContent = label(v);
+          if (v.current) {
+            const tag = document.createElement("span");
+            tag.className = "tag";
+            tag.textContent = "current";
+            name.append(tag);
+          }
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = `starts in ${v.first_sentence_s.toFixed(2)} s`;
+          row.append(button, name, meta);
+          list.append(row);
+        }
+        groups.append(h, list);
+      }
+    }).catch(() => {
+      document.getElementById("groups").innerHTML = '<p class="intro">No samples yet.</p>';
+    });
+  </script>
+</body>
+</html>
