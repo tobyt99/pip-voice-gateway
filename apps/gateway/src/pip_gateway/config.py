@@ -46,7 +46,7 @@ class Settings:
     stt_beam_size: int = 5
     stt_hotwords: str = ""  # names and words to bias Whisper towards, space separated
     tts_engine: Literal["piper", "kokoro"] = "piper"
-    piper_voice: str = "en_GB-alba-medium"
+    piper_voice: str = "en_GB-cori-medium"  # Toby chose it on the /voices page, 13 Dec 2026
     kokoro_voice: str = "bf_emma"
     vad: VadSettings = field(default_factory=VadSettings)
     # "smart": Silero pauses after 0.2 s and the smart-turn model decides; "vad": a fixed silence (vad.stop_secs).

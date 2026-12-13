@@ -44,3 +44,7 @@ All of these licences allow private use. They only matter if the gateway is dist
 - Pipecat's `KokoroTTSService` uses kokoro-onnx with `create_stream()`, the same runtime we measured, and `WhisperSTTService` uses faster-whisper. No custom service is needed. `WhisperSTTService` defaults to `distil-whisper-medium.en`, so the model must be set explicitly.
 - Toby chose alba without a listening test. Phase 1 calls are the first real test of how it sounds.
 - The default engine, piper-tts 1.9.x, is GPL-3.0. That only matters if the gateway is published, in which case it would need GPL-compatible licensing or a different default. The public write-up should name the licences.
+
+## Update, 13 Dec 2026
+
+Toby listened to all 82 free English voices on the gateway's `/voices` page (every English Piper voice, first three speakers of multi-speaker ones, and every English Kokoro voice) and chose **Piper `en_GB-cori-medium`**. It made its first sentence in 0.04 s on the host (RTF 0.04), the same speed class as Alba. Speech-to-text has also moved from faster-whisper to Cohere Transcribe 2 Nano (`docs/phase-2/stt-accuracy.md`).
