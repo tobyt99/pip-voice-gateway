@@ -52,6 +52,9 @@ DISPLAY_MARKER = "🎙️ "
 APPROVAL_PENDING_NOTICE = (
     "There's an approval waiting in Telegram or the Nod app. Deal with that and I'll carry on."
 )
+NAMED_APPROVAL_NOTICE = (
+    "Pip's waiting for you to approve \"{title}\" in Telegram or the Nod app. Deal with that and I'll carry on."
+)
 APPROVAL_REQUESTED_NOTICE = "That needs your approval. You'll find it in Telegram or the Nod app."
 TIMEOUT_NOTICE = "Pip's still working on that. The answer will be in the chat."
 FAILED_NOTICE = "Sorry, Pip couldn't finish that one."
@@ -74,8 +77,25 @@ def compose_text(transcript: str) -> tuple[str, str]:
     return f"{VOICE_INSTRUCTION}\n{transcript}", f"{DISPLAY_MARKER}{transcript}"
 
 
-def has_pending_approval(state: dict) -> bool:
-    return any((m.get("approval") or {}).get("state") == "pending" for m in state.get("messages", []))
+def blocking_approval(state: dict) -> dict | None:
+    """The pending approval a plain message could be read as answering, if any.
+
+    Nod reads free text as an approval answer only for the approval on the
+    newest assistant message, or on the message it replies to; the gateway
+    never sets a reply (approvals.ts `confirmationFor`, `answerChat`). An
+    older approval stays out of the way (ADR-001, revised 14 Dec 2026).
+    """
+    assistant = [m for m in state.get("messages", []) if m.get("role") == "assistant"]
+    if not assistant:
+        return None
+    newest = max(assistant, key=lambda m: m.get("createdAt") or "")
+    approval = newest.get("approval") or {}
+    return approval if approval.get("state") == "pending" else None
+
+
+def approval_notice(approval: dict) -> str:
+    title = str(approval.get("title") or "").strip()
+    return NAMED_APPROVAL_NOTICE.format(title=title) if title else APPROVAL_PENDING_NOTICE
 
 
 def parse_sse_line(line: str) -> dict | None:
@@ -259,8 +279,8 @@ class NodAdapter:
         except NodError as exc:
             yield Failed(code=exc.code, detail=exc.detail, retryable=False, spoken_notice=UNREACHABLE_NOTICE)
             return
-        if has_pending_approval(state):
-            yield Blocked(reason="approval_pending", spoken_notice=APPROVAL_PENDING_NOTICE)
+        if (approval := blocking_approval(state)) is not None:
+            yield Blocked(reason="approval_pending", spoken_notice=approval_notice(approval))
             return
 
         try:

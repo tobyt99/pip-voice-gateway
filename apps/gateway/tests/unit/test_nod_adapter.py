@@ -12,6 +12,7 @@ import pytest
 from pip_gateway.adapters.base import Blocked, Completed, Deferred, Failed, FollowUp, Running, Submitted, TextDelta, UserMessage
 from pip_gateway.adapters.nod import (
     APPROVAL_PENDING_NOTICE,
+    NAMED_APPROVAL_NOTICE,
     APPROVAL_REQUESTED_NOTICE,
     DISPLAY_MARKER,
     TIMEOUT_NOTICE,
@@ -97,6 +98,25 @@ async def test_pending_approval_blocks_and_sends_nothing():
     events = await collect(adapter_for(fake))
     assert events == [Blocked(reason="approval_pending", spoken_notice=APPROVAL_PENDING_NOTICE)]
     assert fake.posts == []
+
+
+async def test_the_blocking_approval_is_named():
+    card = assistant("a1", "Book it?", turn=OTHER_TURN, approval={"id": "p", "state": "pending", "title": "Start booking"})
+    events = await collect(adapter_for(FakeNod([state([card])])))
+    assert events[0].spoken_notice == NAMED_APPROVAL_NOTICE.format(title="Start booking")
+
+
+async def test_an_older_approval_does_not_block():
+    # Nod reads free text as an answer only to the approval on the newest assistant message (14 Dec).
+    old = assistant("a0", "Book it?", turn=OTHER_TURN, created="2026-12-11T10:00:00.000Z",
+                    approval={"id": "p", "state": "pending", "title": "Start booking"})
+    later = assistant("a1", "Anything else?", turn=OTHER_TURN, created="2026-12-11T11:00:00.000Z")
+    fake = FakeNod([state([old, later]),
+                    state([old, later, user_msg(), assistant("a2", "Hi.", created="2026-12-11T18:06:00.000Z")],
+                          [turn("succeeded")])])
+    events = await collect(adapter_for(fake))
+    assert not any(isinstance(e, Blocked) for e in events)
+    assert len(fake.posts) == 1
 
 
 async def test_finished_approvals_do_not_block():
