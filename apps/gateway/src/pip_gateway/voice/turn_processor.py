@@ -65,6 +65,7 @@ from pip_gateway.speakable import to_speakable
 from pip_gateway.telemetry import events as ev
 from pip_gateway.telemetry.store import Telemetry
 from pip_gateway.voice import cue
+from pip_gateway.voice.names import restore_name
 from pip_gateway.voice.turn_gate import TurnDecisionFrame
 
 # SegmentedSTTService adds 1.0 s of audio from before VAD fired and 0.5 s of
@@ -275,7 +276,7 @@ class VoiceTurnProcessor(FrameProcessor):
         if turn is None or turn.state is not TurnState.TRANSCRIBING:
             self._emit(None, ev.TURN_IGNORED, reason="transcript_without_turn", char_count=len(frame.text))
             return
-        text = frame.text.strip()
+        text = restore_name(frame.text.strip())
         audio_us = None
         if turn.vad_stopped_ns is not None:
             spoken_s = (turn.vad_stopped_ns - turn.vad_started_ns) / 1e9
