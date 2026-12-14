@@ -59,6 +59,7 @@ class Settings:
     front_model: str = "anthropic/claude-haiku-5.5"
     pip_config_dir: str = "/pip-config"
     recent_chat_count: int = 6
+    words_file: str = ""  # Toby's word list; empty means the one shipped with the gateway
     call_summary: bool = True
     git_commit: str = "unknown"
 
@@ -98,6 +99,7 @@ class Settings:
             front_model=_env("FRONT_MODEL", cls.front_model),
             pip_config_dir=_env("PIP_CONFIG_DIR", cls.pip_config_dir),
             recent_chat_count=int(_env("RECENT_CHAT_COUNT", str(cls.recent_chat_count))),
+            words_file=_env("WORDS_FILE", cls.words_file),
             call_summary=_env("CALL_SUMMARY", "1" if cls.call_summary else "0") not in ("0", "false", "no"),
             git_commit=_env("GIT_COMMIT", "unknown"),
         )

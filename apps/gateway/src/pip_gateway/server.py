@@ -47,6 +47,7 @@ from pip_gateway.adapters.front_prompt import load_guide
 from pip_gateway.adapters.mock import MockAdapter
 from pip_gateway.adapters.nod import NodAdapter
 from pip_gateway.config import Settings
+from pip_gateway.voice.words import WordList
 from pip_gateway.ids import new_id
 from pip_gateway.telemetry import events as ev
 from pip_gateway.telemetry import retention, schema
@@ -138,6 +139,7 @@ class Gateway:
             params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
         )
         tts = make_tts(settings)
+        words = WordList.load(settings.words_file or None)  # read per call, so edits apply on the next call
         front: FrontAdapter | None = None
         if settings.front_active:
             # The key comes only from the environment and is never logged (hard rule 5).
@@ -145,9 +147,10 @@ class Gateway:
                 front=OpenRouterFrontModel(api_key=os.environ["OPENROUTER_API_KEY"], model=settings.front_model),
                 nod=self.adapter, telemetry=self.telemetry, session_id=session_id, configuration_id=config_id,
                 guide=load_guide(settings.pip_config_dir), recent_chat_count=settings.recent_chat_count,
+                words=words.briefing(),
             )
         turns = VoiceTurnProcessor(adapter=front or self.adapter, telemetry=self.telemetry, session_id=session_id,
-                                   configuration_id=config_id, got_it_cue=settings.got_it_cue)
+                                   configuration_id=config_id, got_it_cue=settings.got_it_cue, words=words)
         self.turns = turns
         gate = make_turn_gate(settings)
         pipeline = Pipeline([transport.input(), make_vad(settings), *([gate] if gate else []), make_stt(settings),

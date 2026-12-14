@@ -107,7 +107,7 @@ async def test_an_empty_transcript_closes_the_turn_without_calling_the_assistant
     assert turn["outcome"] == "empty"
 
 
-async def test_speech_during_a_turn_is_ignored_and_recorded(telemetry):
+async def test_carrying_on_while_being_transcribed_joins_the_same_turn(telemetry):
     adapter = MockAdapter(first_token_delay_s=0.3)
     frames = utterance("first") [:4] + [
         VADUserStartedSpeakingFrame(start_secs=0.2),
@@ -116,10 +116,12 @@ async def test_speech_during_a_turn_is_ignored_and_recorded(telemetry):
         SleepFrame(sleep=0.6),
     ]
     await run_test(processor(adapter, telemetry), frames_to_send=frames)
-    assert [m.text for m in adapter.sent] == ["first"]
-    ignored = await rows(telemetry, "SELECT attributes FROM events WHERE event_type = 'turn.ignored'")
-    assert len(ignored) == 2  # the speech start and its transcript
-    assert all("second" not in r["attributes"] for r in ignored)
+    # Words said while "first" was being transcribed used to be dropped (14 Dec).
+    assert [m.text for m in adapter.sent] == ["first second"]
+    assert len(await rows(telemetry, "SELECT 1 FROM events WHERE event_type = 'turn.extended'")) == 1
+    assert not await rows(telemetry, "SELECT 1 FROM events WHERE event_type = 'turn.ignored'")
+    (turn,) = await rows(telemetry, "SELECT outcome FROM turns")
+    assert turn["outcome"] == "completed"
 
 
 async def test_transcripts_are_not_stored(telemetry):

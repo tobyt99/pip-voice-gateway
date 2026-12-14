@@ -14,6 +14,8 @@ one Pip is answering (`responding`, which owns the voice output).
   the voice and the earlier one closes as `superseded`.
 - Pip sometimes answers later, from a background task. Those follow-ups are
   spoken as their own turn as soon as nothing else is happening.
+- Speaking again while the last words are still being transcribed carries
+  on the same turn: both parts go to Pip together.
 
 The call page is kept up to date over the WebRTC data channel: the call
 state, what was heard and said (shown only, never stored), and per-turn
@@ -66,6 +68,7 @@ from pip_gateway.telemetry import events as ev
 from pip_gateway.telemetry.store import Telemetry
 from pip_gateway.voice import cue
 from pip_gateway.voice.names import restore_name
+from pip_gateway.voice.words import WordList
 from pip_gateway.voice.turn_gate import TurnDecisionFrame
 
 # SegmentedSTTService adds 1.0 s of audio from before VAD fired and 0.5 s of
@@ -109,6 +112,8 @@ class Turn:
     nod_started_ns: int | None = None
     first_text_ns: int | None = None
     outcome: str = "completed"
+    parts: list[str] = field(default_factory=list)  # transcripts so far, when the user carried on
+    stt_pending: int = 0  # speech segments ended but not yet transcribed
     timers: list[asyncio.Task] = field(default_factory=list)
 
 
@@ -126,6 +131,7 @@ class VoiceTurnProcessor(FrameProcessor):
         hold_first_s: float = 8.0,
         hold_repeat_s: float = 20.0,
         got_it_cue: bool = False,
+        words: WordList | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -139,6 +145,7 @@ class VoiceTurnProcessor(FrameProcessor):
         self._hold_first_s = hold_first_s
         self._hold_repeat_s = hold_repeat_s
         self._cue = cue.got_it_tone() if got_it_cue else None
+        self._words = words or WordList()
         self._assistant_session: str | None = None
         self._listening: Turn | None = None  # the user is speaking, or it is being transcribed
         self._turn: Turn | None = None  # Pip is answering; owns the voice output
@@ -184,6 +191,8 @@ class VoiceTurnProcessor(FrameProcessor):
             state = "hearing" if listening.state is TurnState.LISTENING else "transcribing"
         elif turn is not None:
             state = "speaking" if self._audible(turn) else "thinking"
+        elif getattr(self._adapter, "pending_work", 0):
+            state = "working"  # listening, with an answer still to come
         else:
             state = "listening"
         if state != self._ui_state and not self._shutting_down:
@@ -226,7 +235,13 @@ class VoiceTurnProcessor(FrameProcessor):
     async def _on_speech_started(self, frame: VADUserStartedSpeakingFrame) -> None:
         now = time.monotonic_ns()
         if self._listening is not None:
-            self._emit(self._listening, ev.TURN_IGNORED, reason="speech_while_listening")
+            listening = self._listening
+            if listening.state is TurnState.TRANSCRIBING:
+                # The user carried on after the turn ended: same turn, one more part to transcribe.
+                listening.state = TurnState.LISTENING
+                self._emit(listening, ev.TURN_EXTENDED, parts=len(listening.parts) + listening.stt_pending + 1)
+            else:
+                self._emit(listening, ev.TURN_IGNORED, reason="speech_while_listening")
             return
         # VAD fires `start_secs` after speech really began.
         speech_started_ns = now - int(frame.start_secs * 1e9)
@@ -263,6 +278,7 @@ class VoiceTurnProcessor(FrameProcessor):
         turn.vad_stopped_ns = now
         turn.speech_end_ns = now - int(frame.stop_secs * 1e9)
         turn.state = TurnState.TRANSCRIBING
+        turn.stt_pending += 1
         self._emit(turn, ev.SPEECH_ENDED, at_ns=now, vad_stop_secs=frame.stop_secs)
         self._emit(turn, ev.TURN_CONFIRMED, at_ns=now, method="vad_stop")
         self._emit(turn, ev.STT_STARTED, at_ns=now)
@@ -273,16 +289,25 @@ class VoiceTurnProcessor(FrameProcessor):
 
     def _on_transcription(self, frame: TranscriptionFrame) -> None:
         turn = self._listening
-        if turn is None or turn.state is not TurnState.TRANSCRIBING:
+        if turn is None or turn.stt_pending == 0:
             self._emit(None, ev.TURN_IGNORED, reason="transcript_without_turn", char_count=len(frame.text))
             return
-        text = restore_name(frame.text.strip())
+        text = self._words.correct(restore_name(frame.text.strip()))
         audio_us = None
         if turn.vad_stopped_ns is not None:
             spoken_s = (turn.vad_stopped_ns - turn.vad_started_ns) / 1e9
             audio_us = int((spoken_s + STT_PRE_ROLL_S + STT_TRAILING_SILENCE_S) * 1e6)
         self._emit(turn, ev.STT_COMPLETED, char_count=len(text), audio_us=audio_us,
                    audio_us_method="estimate: VAD span plus Pipecat pre-roll and trailing silence")
+        turn.stt_pending -= 1
+        if text:
+            turn.parts.append(text)
+        if turn.state is TurnState.TRANSCRIBING and turn.stt_pending == 0:
+            self._finish_listening(turn)
+        # Otherwise the user is still speaking, or a later part is still being transcribed.
+
+    def _finish_listening(self, turn: Turn) -> None:
+        text = " ".join(turn.parts)
         if not text:
             self._close(turn, "empty")
             return
@@ -307,10 +332,11 @@ class VoiceTurnProcessor(FrameProcessor):
 
     async def _stt_timeout(self, turn: Turn) -> None:
         await asyncio.sleep(self._stt_timeout_s)
-        if self._listening is turn and turn.state is TurnState.TRANSCRIBING:
+        if self._listening is turn and turn.state is TurnState.TRANSCRIBING and turn.stt_pending:
             self._emit(turn, ev.ERROR_OCCURRED, component="stt", error_type="no_transcript",
                        detail=f"no transcript within {self._stt_timeout_s} s", retryable=True)
-            self._close(turn, "empty")
+            turn.stt_pending = 0
+            self._finish_listening(turn)  # with whatever parts did arrive, or closes it as empty
 
     # Reply
 

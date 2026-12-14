@@ -14,6 +14,7 @@ TURN_CLOSED = "turn.closed"  # gateway: triggers the derived `turns` row
 TURN_DECISION = "turn.decision"  # gateway: how the end of the user's turn was decided (smart turn or silence)
 CUE_PLAYED = "audio.cue.played"  # gateway: the "got it" tone
 TURN_IGNORED = "turn.ignored"  # gateway: speech arrived while a turn was in progress (no barge-in until Phase 2)
+TURN_EXTENDED = "turn.extended"  # gateway: the user carried on while their last words were being transcribed
 STT_PROCESSING = "stt.processing"  # gateway: Whisper's own compute time, from Pipecat metrics
 AUDIO_OUTPUT_STARTED = "audio.output.started"  # gateway: server output transport began sending audio
 AUDIO_OUTPUT_STOPPED = "audio.output.stopped"  # gateway: server output transport went quiet

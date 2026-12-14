@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from pip_gateway.adapters.base import Completed, Progress, TextDelta, UserMessage
-from pip_gateway.adapters.front import FALLBACK_NOTICE, FrontAdapter
+from pip_gateway.adapters.front import FALLBACK_NOTICE, NOT_CAUGHT, FrontAdapter
 from pip_gateway.adapters.front_model import FrontDone, FrontModelError, TextChunk, ToolCall
 from pip_gateway.adapters.mock import APPROVAL_NOTICE, MockAdapter
 from pip_gateway.telemetry.store import Telemetry
@@ -141,7 +141,7 @@ async def test_a_long_wait_gets_one_reminder(telemetry):
     adapter, session = await make(front, nod, telemetry, still_waiting_s=0.1)
     await turn(adapter, session, "Anything from Sam?")
     reminder = await next_follow_up(adapter, timeout=0.5)
-    assert reminder is not None and "Still checking" in reminder.text
+    assert reminder is not None and "Still working" in reminder.text
 
 
 async def test_the_call_summary_covers_only_front_model_turns(telemetry):
@@ -165,3 +165,24 @@ async def test_after_an_interruption_the_model_is_told_toby_cut_in(telemetry):
     adapter.on_interrupted()
     await turn(adapter, session, "Hang on.")
     assert "cut in" in front.seen[1][-1]["content"] and front.seen[1][-1]["content"].endswith("Hang on.")
+
+
+async def test_toby_is_never_answered_with_silence(telemetry):
+    front = ScriptedFront(say("SKIP"))
+    adapter, session = await make(front, MockAdapter(), telemetry)
+    said = spoken(await turn(adapter, session, "Are you still there?"))
+    assert said == NOT_CAUGHT
+
+
+async def test_a_request_stays_open_until_its_real_answer_is_spoken(telemetry):
+    # Nod first says it will check (retold as SKIP), and answers properly later.
+    nod = MockAdapter(replies={"anything from sam": "I'll check."}, follow_up_reply="Sam replied: yes.",
+                      follow_up_delay_s=0.3)
+    front = ScriptedFront(hand_off("Let me look.", "Anything from Sam?"), say("SKIP"), say("Sam said yes."))
+    adapter, session = await make(front, nod, telemetry)
+    await turn(adapter, session, "Anything from Sam?")
+    await asyncio.sleep(0.15)
+    assert adapter.pending_work == 1
+    answer = await next_follow_up(adapter, timeout=2.0)
+    assert answer is not None and answer.text == "Sam said yes."
+    assert adapter.pending_work == 0

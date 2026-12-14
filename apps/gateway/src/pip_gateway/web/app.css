@@ -100,6 +100,8 @@ main {
 .orb[data-state="transcribing"],
 .orb[data-state="thinking"] { background: var(--think); }
 .orb[data-state="thinking"] span { animation: breathe 1.6s ease-in-out infinite; }
+.orb[data-state="working"] { background: var(--accent-soft); }
+.orb[data-state="working"] span { animation: breathe 2.4s ease-in-out infinite; }
 .orb[data-state="speaking"] { background: var(--accent); }
 .orb[data-state="speaking"] span { animation: talk 0.5s ease-in-out infinite alternate; }
 .orb[data-state="muted"] { background: var(--line); }

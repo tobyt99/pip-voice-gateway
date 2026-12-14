@@ -1,0 +1,17 @@
+# Toby's words: names and places the speech recogniser gets wrong.
+#
+#   word      the right spelling
+#   said      how Toby says it, for the front model
+#   fix       mishearings replaced automatically (whole words, any case);
+#             only ones that are never right on their own
+#   hint      mishearings that can be real words; the front model is told
+#             about them and judges from context
+#
+# Add a word whenever one comes through wrong. The gateway reads this file
+# when it starts; PVG_WORDS_FILE points it at another copy.
+
+[[word]]
+word = "Ibiza"
+said = "the Spanish way, ee-BEE-tha"
+fix = ["Editha", "Ibitha", "Ebitha", "Ibeetha", "Ibetha"]  # "Editha" seen 14 Dec
+hint = ["editor", "Ibis"]  # "editor" seen 14 Dec

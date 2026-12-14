@@ -6,6 +6,11 @@ background, through the ordinary Nod adapter (approval guard included).
 Nod's answer, and any later background answer, goes back into the front
 model's conversation and comes out as a retold follow-up.
 
+A request stays open until an answer to it has been spoken: Nod often
+replies "I'll check" first and answers minutes later (14 Dec). While any
+request is open the call page shows Pip working, and a short reminder is
+spoken now and then so the silence never looks like nothing happening.
+
 If the front model fails, the turn falls back to sending the words straight
 to Nod, and Nod's answer is spoken as written.
 """
@@ -32,7 +37,7 @@ from pip_gateway.adapters.base import (
     UserMessage,
 )
 from pip_gateway.adapters.front_model import FrontDone, FrontModel, FrontModelError, TextChunk, ToolCall
-from pip_gateway.adapters.front_prompt import TOOLS, back_office_message, system_prompt
+from pip_gateway.adapters.front_prompt import TOOLS, result_message, system_prompt
 from pip_gateway.ids import new_id, new_request_id
 from pip_gateway.telemetry import events as ev
 from pip_gateway.telemetry.store import Telemetry
@@ -41,7 +46,10 @@ log = logging.getLogger(__name__)
 
 SKIP = "SKIP"
 FALLBACK_NOTICE = "Bear with me, I'm checking properly."
-STILL_WAITING = "Still checking that one, bear with me."
+STILL_WAITING = "Still working on it. I'll tell you as soon as I have it."
+STILL_ON_IT = "I'm still on it. I'll tell you as soon as I have it."
+NOT_CAUGHT = "Sorry, I didn't catch that. Could you say it again?"
+UNREACHABLE = "Sorry, I couldn't get to that just now."
 
 
 @dataclass
@@ -49,7 +57,6 @@ class _Job:
     request: str
     started_ns: int
     nod_message_id: str | None = None
-    reminded: bool = False
 
 
 @dataclass
@@ -61,15 +68,20 @@ class FrontAdapter:
     configuration_id: str
     guide: str = ""
     recent_chat_count: int = 6
-    still_waiting_s: float = 25.0
+    words: str = ""  # the word-list briefing for the front model
+    still_waiting_s: float = 20.0  # first reminder while a request is open
+    remind_every_s: float = 45.0
+    max_reminders: int = 3
+    open_for_s: float = 600.0  # stop treating a request as in progress after this long
     name: str = "front"
     version: str = "1"
     capabilities: AdapterCapabilities = field(
         default_factory=lambda: AdapterCapabilities(streaming=True, cancellation=False, progress_events=True))
     _messages: list[dict] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    _results: asyncio.Queue = field(default_factory=asyncio.Queue)  # (request, text, verbatim)
-    _jobs: dict[str, _Job] = field(default_factory=dict)
+    _results: asyncio.Queue = field(default_factory=asyncio.Queue)  # (job id, request, text, verbatim)
+    _jobs: dict[str, _Job] = field(default_factory=dict)  # open: no answer to them spoken yet
+    _last_reminder_ns: int = 0
     _nod_session: str | None = None
     _tasks: set[asyncio.Task] = field(default_factory=set)
     _nod_ids: set[str] = field(default_factory=set)  # Nod message ids sent on this call
@@ -98,7 +110,8 @@ class FrontAdapter:
                 recent = await recent_messages(self.recent_chat_count)
             except Exception as exc:  # context is a nicety; the call goes on without it
                 log.warning("could not read recent chat: %s", exc)
-        self._messages = [{"role": "system", "content": system_prompt(guide=self.guide, recent_chat=recent)}]
+        self._messages = [{"role": "system",
+                           "content": system_prompt(guide=self.guide, recent_chat=recent, words=self.words)}]
         self._spawn(self._watch_nod_follow_ups())
         return f"front-{self.session_id}"
 
@@ -114,13 +127,17 @@ class FrontAdapter:
                 text = f"(Toby cut in while you were speaking, so he may not have heard the end of your last reply.)\n{text}"
             self._messages.append({"role": "user", "content": text})
             try:
-                handed_off = False
+                handed_off = spoke = False
                 async for event in self._generate():
                     if isinstance(event, ToolCall):
                         handed_off = True
                         yield Progress(kind="tool", title="ask_pip")
                     else:
+                        spoke = spoke or bool(event.text.strip())
                         yield event
+                if not spoke and not handed_off:
+                    # The model kept quiet (SKIP, or nothing); Toby must always get an answer.
+                    yield TextDelta(text=STILL_ON_IT if self._jobs else NOT_CAUGHT, source="final")
             except FrontModelError as exc:
                 self._emit(ev.ERROR_OCCURRED, component="front", error_type="front_model", detail=str(exc)[:300],
                            retryable=True)
@@ -136,18 +153,23 @@ class FrontAdapter:
         """The turn processor cut Pip off; tell the model on the next turn."""
         self._interrupted = True
 
+    @property
+    def pending_work(self) -> int:
+        """Requests Pip is still working on, for the call page."""
+        cutoff = time.monotonic_ns() - int(self.open_for_s * 1e9)
+        return sum(1 for job in self._jobs.values() if job.started_ns > cutoff)
+
     async def follow_ups(self, message_ids: AbstractSet[str]) -> AsyncIterator[FollowUp]:
         while True:
-            request, text, verbatim = await self._results.get()
-            if text is None:  # still-waiting reminder
-                yield FollowUp(text=STILL_WAITING, reply_to_message_id="", assistant_message_id=new_id())
+            job_id, request, text, verbatim = await self._results.get()
+            if text is None:  # still-working reminder
+                if self.pending_work:
+                    yield FollowUp(text=STILL_WAITING, reply_to_message_id="", assistant_message_id=new_id())
                 continue
-            if verbatim:
-                yield FollowUp(text=text, reply_to_message_id="", assistant_message_id=new_id())
-                continue
-            retold = await self._retell(request, text)
-            if retold:
-                yield FollowUp(text=retold, reply_to_message_id="", assistant_message_id=new_id())
+            spoken = text if verbatim else await self._retell(request, text)
+            if spoken:
+                self._jobs.pop(job_id, None)  # answered
+                yield FollowUp(text=spoken, reply_to_message_id="", assistant_message_id=new_id())
 
     # Front model
 
@@ -186,7 +208,7 @@ class FrontAdapter:
             request = str(call.arguments.get("request") or "").strip()
             if call.name == "ask_pip" and request:
                 self._start_job(request)
-                result = "Handed to the back office. Its answer will arrive later as a back-office message."
+                result = "Started. The answer will arrive later as a [Result] message."
             else:
                 result = "Unknown tool or empty request; nothing was done."
             self._messages.append({"role": "tool", "tool_call_id": call.call_id, "content": result})
@@ -196,7 +218,7 @@ class FrontAdapter:
 
     async def _retell(self, request: str, result: str) -> str:
         async with self._lock:
-            self._messages.append({"role": "user", "content": back_office_message(request, result)})
+            self._messages.append({"role": "user", "content": result_message(request, result)})
             spoken = ""
             try:
                 async for event in self._generate():
@@ -236,30 +258,34 @@ class FrontAdapter:
                         answer = (answer + " " + event.spoken_notice).strip()
         except Exception as exc:  # the call must carry on whatever Nod does
             outcome = "error"
-            answer = "Sorry, I couldn't reach the back office just now."
+            answer = UNREACHABLE
             log.warning("handoff failed: %s", exc)
         finally:
             self._emit(ev.HANDOFF_COMPLETED, job_id=job_id, outcome=outcome, char_count=len(answer),
                        nod_us=(time.monotonic_ns() - job.started_ns) // 1000,
                        nod_message_id=job.nod_message_id)
-            self._jobs.pop(job_id, None)
+        # An empty or "I'll check" answer leaves the request open for Nod's later reply.
         if answer.strip():
-            await self._results.put((job.request, answer.strip(), verbatim))
+            await self._results.put((job_id, job.request, answer.strip(), verbatim))
 
     async def _remind(self, job_id: str) -> None:
         await asyncio.sleep(self.still_waiting_s)
-        job = self._jobs.get(job_id)
-        if job is not None and not job.reminded:
-            job.reminded = True
-            await self._results.put((job.request, None, False))
+        for _ in range(self.max_reminders):
+            if job_id not in self._jobs or not self.pending_work:
+                return
+            # One reminder covers every open request.
+            if time.monotonic_ns() - self._last_reminder_ns > self.still_waiting_s * 1e9:
+                self._last_reminder_ns = time.monotonic_ns()
+                await self._results.put((job_id, "", None, False))
+            await asyncio.sleep(self.remind_every_s)
 
     async def _watch_nod_follow_ups(self) -> None:
         async for follow_up in self.nod.follow_ups(self._nod_ids):
-            request = next((j.request for j in self._jobs.values()
-                            if j.nod_message_id == follow_up.reply_to_message_id), "an earlier request")
+            job_id, request = next(((i, j.request) for i, j in self._jobs.items()
+                                    if j.nod_message_id == follow_up.reply_to_message_id), ("", "an earlier request"))
             self._emit(ev.NOD_FOLLOW_UP, nod_message_id=follow_up.assistant_message_id,
                        reply_to_message_id=follow_up.reply_to_message_id, char_count=len(follow_up.text))
-            await self._results.put((request, follow_up.text, False))
+            await self._results.put((job_id, request, follow_up.text, False))
 
     # Call summary
 
@@ -269,8 +295,8 @@ class FrontAdapter:
             return None
         async with self._lock:
             messages = [*self._messages, {"role": "user", "content": (
-                "[The call has ended. Write a summary of anything said on this call that the back office has not "
-                "already seen, in two or three plain sentences for Toby's chat history. Leave out greetings, "
+                "[The call has ended. Write a summary of anything said on this call that was not "
+                "passed on through ask_pip, in two or three plain sentences for Toby's chat history. Leave out greetings, "
                 "small talk and anything already handed off. If nothing is worth keeping, reply with exactly SKIP.]")}]
             text = ""
             async for event in self.front.stream(messages, []):

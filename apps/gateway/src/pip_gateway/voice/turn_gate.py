@@ -53,7 +53,7 @@ class SmartTurnGate(FrameProcessor):
         self,
         analyzer: BaseTurnAnalyzer,
         *,
-        pause_limit_s: float = 1.0,
+        pause_limit_s: float = 1.5,  # 1.0 split Toby's sentences on 14 Dec
         resume_confirm_s: float = 0.5,
         max_unfinished: int = 3,
         **kwargs,

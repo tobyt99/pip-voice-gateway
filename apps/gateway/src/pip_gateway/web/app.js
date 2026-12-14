@@ -13,6 +13,7 @@ const LABELS = {
   hearing: ["Hearing you", ""],
   transcribing: ["Got it", ""],
   thinking: ["Pip is thinking…", "You can add something, or wait."],
+  working: ["Pip is working on it…", "Talk any time. The answer will be spoken when it's ready."],
   speaking: ["Pip is speaking", "Talk to cut in, or tap Stop talking."],
   muted: ["Muted", "Pip can't hear you. Tap Unmute to carry on."],
 };
