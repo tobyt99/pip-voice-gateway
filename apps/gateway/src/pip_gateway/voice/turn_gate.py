@@ -32,7 +32,7 @@ from pipecat.frames.frames import (
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor, FrameProcessorSetup
 
 
 @dataclass
@@ -73,6 +73,12 @@ class SmartTurnGate(FrameProcessor):
         self._resumed = True  # the current speech counts (first segment, or confirmed)
         self._deadline: asyncio.Task | None = None
         self._confirm: asyncio.Task | None = None
+
+    async def setup(self, setup: FrameProcessorSetup) -> None:
+        await super().setup(setup)
+        # Pipecat's own turn handling does this; without it the analyser's
+        # rate stays 0 and every quiet frame in a turn divides by zero.
+        self._analyzer.set_sample_rate(setup.audio_in_sample_rate)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)

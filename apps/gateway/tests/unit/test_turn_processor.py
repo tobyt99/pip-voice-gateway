@@ -4,6 +4,8 @@ import sqlite3
 
 import pytest
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     InterruptionFrame,
     OutputAudioRawFrame,
     TranscriptionFrame,
@@ -277,3 +279,41 @@ async def test_the_stop_button_silences_pip(telemetry):
     assert any(isinstance(f, InterruptionFrame) for f in down)
     (turn,) = await rows(telemetry, "SELECT outcome FROM turns")
     assert turn["outcome"] == "stopped"
+
+
+async def test_a_long_reply_can_be_interrupted_after_it_is_fully_synthesised(telemetry):
+    # Pipecat reports "stopped" then "started" between segments. With every
+    # segment already synthesised, that first stop used to close the turn (14 Dec).
+    adapter = MockAdapter(replies={"hello": "One. Two. Three."})
+    proc = processor(adapter, telemetry, close_timeout_s=5)
+
+    async def synthesise_all():
+        await asyncio.sleep(0.3)
+        for _ in range(3):
+            proc.on_tts_stopped()
+
+    task = asyncio.create_task(synthesise_all())
+    frames = utterance("hello") + [SleepFrame(sleep=0.2), BotStartedSpeakingFrame(), SleepFrame(sleep=0.1),
+                                   BotStoppedSpeakingFrame(), BotStartedSpeakingFrame(), SleepFrame(sleep=0.5)]
+    down, _ = await run_test(proc, frames_to_send=frames + follow_on("wait"))
+    await task
+    assert any(isinstance(f, InterruptionFrame) for f in down)
+    turns = await rows(telemetry, "SELECT outcome FROM turns ORDER BY started_at")
+    assert turns[0]["outcome"] == "interrupted"
+
+
+async def test_a_reply_closes_once_the_output_stays_quiet(telemetry):
+    adapter = MockAdapter(replies={"hello": "One."})
+    proc = processor(adapter, telemetry, close_timeout_s=5)
+
+    async def synthesise():
+        await asyncio.sleep(0.3)
+        proc.on_tts_stopped()
+
+    task = asyncio.create_task(synthesise())
+    frames = utterance("hello") + [SleepFrame(sleep=0.2), BotStartedSpeakingFrame(), SleepFrame(sleep=0.1),
+                                   BotStoppedSpeakingFrame(), SleepFrame(sleep=0.6)]
+    await run_test(proc, frames_to_send=frames)
+    await task
+    (turn,) = await rows(telemetry, "SELECT outcome FROM turns")
+    assert turn["outcome"] == "completed"

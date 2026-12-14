@@ -73,6 +73,13 @@ from pip_gateway.voice.turn_gate import TurnDecisionFrame
 STT_PRE_ROLL_S = 1.0
 STT_TRAILING_SILENCE_S = 0.5
 
+# Pipecat's output reports "stopped" at the end of every TTS segment and
+# "started" again as the next one plays (base_output.py, TTSStoppedFrame).
+# A stop counts only if no start follows within this time. Without it a long
+# reply, fully synthesised early, closed its turn after the first sentence
+# and could not be interrupted (seen on 14 Dec).
+OUTPUT_SETTLE_S = 0.3
+
 UNREACHABLE_NOTICE = "Sorry, I couldn't reach Pip just now. Try again in a moment."
 HOLDING_LINE = "Still working on it."
 
@@ -136,6 +143,7 @@ class VoiceTurnProcessor(FrameProcessor):
         self._turn: Turn | None = None  # Pip is answering; owns the voice output
         self._reply_tasks: set[asyncio.Task] = set()
         self._output_active = False
+        self._output_settle: asyncio.Task | None = None  # a stop waiting to see if the next segment starts
         self._sent_messages: dict[str, int] = {}  # Nod message id -> monotonic ns when submitted
         self._follow_ups: list[FollowUp] = []
         self._follow_up_task: asyncio.Task | None = None
@@ -466,11 +474,27 @@ class VoiceTurnProcessor(FrameProcessor):
             self._emit(turn, ev.TTS_COMPLETED, segments=turn.segments_pushed)
 
     def _on_output_started(self) -> None:
+        if self._output_settle is not None and not self._output_settle.done():
+            self._output_settle.cancel()  # the next segment: still the same stretch of speech
+            self._output_settle = None
+            return
         self._output_active = True
         if self._turn is not None and self._turn.spoke:
             self._emit(self._turn, ev.AUDIO_OUTPUT_STARTED)
 
     def _on_output_stopped(self) -> None:
+        if not self._output_active or self._shutting_down:
+            return
+        if self._output_settle is None or self._output_settle.done():
+            self._output_settle = self.create_task(self._settle_output(), name="output-settle")
+
+    async def _settle_output(self) -> None:
+        await asyncio.sleep(OUTPUT_SETTLE_S)
+        self._output_settle = None
+        self._on_output_quiet()
+        self._refresh_ui()
+
+    def _on_output_quiet(self) -> None:
         self._output_active = False
         turn = self._turn
         if turn is None or turn.segments_pushed == 0:
@@ -515,6 +539,8 @@ class VoiceTurnProcessor(FrameProcessor):
         self._shutting_down = True
         for task in list(self._ui_tasks):
             task.cancel()
+        if self._output_settle is not None and not self._output_settle.done():
+            self._output_settle.cancel()
         if self._follow_up_task is not None and not self._follow_up_task.done():
             await self.cancel_task(self._follow_up_task)
         for task in list(self._reply_tasks):

@@ -110,3 +110,11 @@ async def test_too_many_unfinished_verdicts_end_the_turn():
               SleepFrame(0.05)]
     down, _ = await run_test(gate, frames_to_send=frames)
     assert decision(down).method == "verdict_limit"
+
+
+async def test_the_analyser_gets_the_input_sample_rate():
+    # Pipecat's smart-turn analyser divides by its rate on every quiet frame; 0 broke every call (14 Dec).
+    analyzer = ScriptedAnalyzer([EndOfTurnState.COMPLETE])
+    analyzer._init_sample_rate = None
+    await run_test(SmartTurnGate(analyzer), frames_to_send=[*audio(2)])
+    assert analyzer.sample_rate > 0
